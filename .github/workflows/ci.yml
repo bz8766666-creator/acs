@@ -145,8 +145,8 @@ jobs:
           cache: true
       - name: Run all non-server Go packages
         run: |
-          packages="$(go list ./... | grep -v '^github.com/Autumn-27/artex/server$')"
-          go test $packages -count=1 -p 1 -timeout 180s
+          mapfile -t packages < <(go list ./... | grep -v '^github.com/Autumn-27/artex/server$')
+          go test "${packages[@]}" -count=1 -p 1 -timeout 180s
 
   web-tests:
     runs-on: ubuntu-latest
@@ -185,5 +185,5 @@ jobs:
       - name: Validate docker compose
         run: |
           touch .env
-          printf 'POSTGRES_PASSWORD=ci\nARTEX_HOST_DATA_DIR=/tmp/artex-ci\nARTEX_GATEWAY_TOKEN=ci\nARTEX_DOCKER_PROXY_TOKEN=ci\n' > .env
+          printf 'POSTGRES_PASSWORD=ci\nARTEX_HOST_DATA_DIR=/tmp/artex-ci\nARTEX_GATEWAY_TOKEN=ci\nARTEX_DOCKER_PROXY_TOKEN=ci\nSTRIX_RUNNER_TOKEN=ci\nSTRIX_DOCKER_PROXY_TOKEN=ci\nCLAUDE_RUNNER_TOKEN=ci\n' > .env
           docker compose -f docker-compose.yml config >/dev/null

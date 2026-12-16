@@ -18,6 +18,12 @@ assert_contains() {
   local file="$1" needle="$2" msg="$3"
   grep -Fq -- "$needle" "$file" || fail "${msg}: '${needle}' not found in ${file}"
 }
+file_mode() {
+  case "$(uname -s)" in
+    Darwin|*BSD) stat -f '%Lp' "$1" ;;
+    *) stat -c '%a' "$1" ;;
+  esac
+}
 
 # 1. Syntax check all shell scripts
 bash -n "$REPO_ROOT/scripts/deploy-lib.sh"
@@ -389,7 +395,7 @@ assert_eq "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_HOST_DATA_
 [ -n "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_DOCKER_PROXY_TOKEN .env)" ] || fail "ARTEX_DOCKER_PROXY_TOKEN not generated"
 [ -w "$WORK/data/tasks/5/findings/note.txt" ] || fail "migrated task file not writable"
 # Outside symlink target must still be 0400
-outside_perm="$(stat -f '%Lp' "$OUTSIDE_FILE" 2>/dev/null || stat -c '%a' "$OUTSIDE_FILE")"
+outside_perm="$(file_mode "$OUTSIDE_FILE")"
 assert_eq "$outside_perm" "400" "symlink target permissions must not be modified"
 snap_upg="$(cat "$WORK/.artex-deploy/latest")"
 assert_contains "$WORK/.artex-deploy/snapshots/$snap_upg/meta.env" "ARTEX_IMAGE_REF=ruoji6/artex:v0.3.32" "upgrade snapshot records v0.3.32 image"
