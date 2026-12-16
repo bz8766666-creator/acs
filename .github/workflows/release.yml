@@ -168,6 +168,11 @@ jobs:
           pattern: pkg-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-*
+          merge-multiple: true
+          path: dist
       - name: Generate checksums
         working-directory: dist
         run: |
@@ -228,6 +233,7 @@ jobs:
           - 沙箱执行环境：\`${DOCKER_IMAGE}-sandbox:${RELEASE_TAG}\`（同时提供 \`latest\`）
 
           程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 \`SHA256SUMS\` 与 Ed25519 签名 \`SHA256SUMS.sig\`。部署、容器沙箱升级与在线更新说明见本仓库 README。
+          容器镜像另附每个架构的 CycloneDX SBOM（\`artex-*.cdx.json\`、\`artex-gateway-*.cdx.json\`、\`artex-sandbox-*.cdx.json\`）。
           EOF
           } > /tmp/release-body.md
       - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
@@ -240,6 +246,7 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS
             dist/SHA256SUMS.sig
+            dist/*.cdx.json
           generate_release_notes: true
           body_path: /tmp/release-body.md
       - name: Publish complete release
@@ -396,6 +403,42 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           format: table
+
+      - name: Prepare CycloneDX SBOM directory
+        run: mkdir -p sbom
+      - name: Generate control-plane CycloneDX SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ vars.ARTEX_DOCKER_IMAGE }}:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+          scanners: vuln
+          format: cyclonedx
+          output: sbom/artex-${{ matrix.arch }}.cdx.json
+          exit-code: "0"
+      - name: Generate gateway CycloneDX SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ vars.ARTEX_DOCKER_IMAGE }}-gateway:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+          scanners: vuln
+          format: cyclonedx
+          output: sbom/artex-gateway-${{ matrix.arch }}.cdx.json
+          exit-code: "0"
+      - name: Generate sandbox CycloneDX SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ vars.ARTEX_DOCKER_IMAGE }}-sandbox:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+          scanners: vuln
+          format: cyclonedx
+          output: sbom/artex-sandbox-${{ matrix.arch }}.cdx.json
+          exit-code: "0"
+      - name: Upload CycloneDX SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.arch }}
+          path: sbom/*.cdx.json
+          if-no-files-found: error
 
   # ⑤ 只有两种架构都通过启动验证，才发布多架构镜像（控制面 + 透明网关 + 沙箱执行环境）。
   docker-publish:

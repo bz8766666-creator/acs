@@ -121,7 +121,9 @@ go run ./cmd/release-sign -generate > /tmp/artex-release-keys.txt
 - **镜像**：正式 Docker 构建阶段执行 `apt-get upgrade -y`（运行时镜像），
   控制面、网关、沙箱镜像在发布工作流中用 Trivy 扫描；网关/沙箱在推送
   架构镜像后、多架构发布前扫描，Critical（`ignore-unfixed`）会阻止后续
-  `docker-publish`/Release。runner/cairn sidecar 镜像在各自构建机执行：
+  `docker-publish`/Release。每个架构镜像还生成 CycloneDX SBOM（`artex-*.cdx.json`、
+  `artex-gateway-*.cdx.json`、`artex-sandbox-*.cdx.json`），由 `release` 随 GitHub
+  Release 发布。runner/cairn sidecar 镜像在各自构建机执行：
   ```bash
   trivy image --scanners vuln --severity CRITICAL --ignore-unfixed IMAGE:TAG
   ```
@@ -177,5 +179,6 @@ go run ./cmd/release-sign -generate > /tmp/artex-release-keys.txt
 - 本机旧 Cairn 控制链已退役；旧服务器不存在时，无法在仓库内替代现场验收。
 - GitHub Actions 与 Dockerfile 构建基础镜像已固定到 commit/多架构 digest，由
   Dependabot 跟踪升级；但 Compose 使用的运行镜像（Postgres、控制面/网关/沙箱发布
-  镜像、runner 标签）仍按 tag 部署。运行镜像按 digest 部署、SBOM/来源证明与镜像
-  签名仍属于后续供应链加固项。
+  镜像、runner 标签）仍按 tag 部署。发布 workflow 已为每个架构生成 CycloneDX SBOM
+  并随 Release 发布；运行镜像按 digest 部署、来源证明与镜像签名仍属于后续供应链
+  加固项。

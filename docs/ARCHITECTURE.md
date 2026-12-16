@@ -843,4 +843,5 @@ type RunRequest struct {
   目前为 Critical 且忽略未修复项；skill 脚本的 `puppeteer-core` 主版本升级只做了
   module load/syntax 检查，未做真实浏览器启动验证；旧模型 provider 密钥轮换仍需人工。
   Compose 使用的运行镜像（Postgres、控制面/网关/沙箱发布镜像、runner 标签）目前
-  仍按 tag 部署；SBOM/来源证明与镜像签名尚未实现。
+  仍按 tag 部署；SBOM 文件已由 release 的 docker job 按架构生成并随 GitHub Release
+  发布；来源证明与镜像签名尚未实现。

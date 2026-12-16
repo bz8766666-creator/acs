@@ -243,7 +243,7 @@ git tag v0.3.17
 git push origin v0.3.17
 ```
 
-工作流固定标签对应的提交，用 Node.js 22 导出前端，按照 `go.mod` 指定的 Go 版本编译内嵌前端的五个平台程序，并生成 ZIP、`SHA256SUMS` 与 Ed25519 签名 `SHA256SUMS.sig`。AMD64 和 ARM64 镜像分别在 GitHub 原生 runner 上构建，连接临时 PostgreSQL 验证程序启动、版本和内嵌前端；镜像构建后运行 Trivy 扫描，Critical 漏洞会阻止后续多架构发布。两种架构都通过后发布多架构镜像的版本标签与 `latest`。镜像发布成功后上传完整 ZIP、校验与签名文件，最后公开 Release。已公开的同版本不允许覆盖，应发布新标签。CI 还运行 actionlint、供应链 pin 校验、`govulncheck`、Trivy 依赖扫描与完整测试（详见升级/回滚矩阵）。
+工作流固定标签对应的提交，用 Node.js 22 导出前端，按照 `go.mod` 指定的 Go 版本编译内嵌前端的五个平台程序，并生成 ZIP、`SHA256SUMS` 与 Ed25519 签名 `SHA256SUMS.sig`。AMD64 和 ARM64 镜像分别在 GitHub 原生 runner 上构建，连接临时 PostgreSQL 验证程序启动、版本和内嵌前端；镜像构建后运行 Trivy 扫描，Critical 漏洞会阻止后续多架构发布；每个架构镜像还生成 CycloneDX SBOM，随 Release 发布。两种架构都通过后发布多架构镜像的版本标签与 `latest`。镜像发布成功后上传完整 ZIP、校验与签名文件，最后公开 Release。已公开的同版本不允许覆盖，应发布新标签。CI 还运行 actionlint、供应链 pin 校验、`govulncheck`、Trivy 依赖扫描与完整测试（详见升级/回滚矩阵）。
 
 维护者需在本仓库 Settings → Secrets and variables → Actions 中配置变量 `ARTEX_DOCKER_IMAGE`（Docker Hub 用户名/镜像名）、`ARTEX_UPDATE_SIGNING_PUBLIC_KEY`（base64 Ed25519 公钥），以及 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（有镜像推送权限）和 `ARTEX_RELEASE_SIGNING_KEY`（base64 Ed25519 私钥）。签名密钥可用 `go run ./cmd/release-sign -generate` 生成（输出包含私钥，请在受控终端执行并妥善保存）；私钥只存 GitHub Secret，不写入源码、日志或镜像。程序包通过 GitHub 自带 `GITHUB_TOKEN` 上传，镜像通过上述凭据推送到 Docker Hub。凭据只供工作流登录使用，不写入源码或镜像。镜像地址同时记录在 `.env.example` 和 Compose 默认值中。
 
