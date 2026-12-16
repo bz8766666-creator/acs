@@ -802,7 +802,11 @@ type RunRequest struct {
   （等待 `procDone`，上限 200ms）；修复 server 测试的全局 runtime resolver 泄漏、
   并发设置泄漏和未恢复默认 LLM profile 导致的失败。将 server 测试的
   `defer m.Close()` 改为 cleanup，使 server/任务清理先于数据库关闭，server-only 套件
-  结束后不再遗留任务。补充 7 条硬编码 i18n 标签。
+  结束后不再遗留任务。补充 7 条硬编码 i18n 标签。CI 在 Linux runner 上实际运行后
+  又修复：actionlint/shellcheck 的数组、重定向与 glob 写法；Compose 校验所需的
+  Strix/Claude 令牌；deploy_test 的 BSD/GNU `stat` 兼容与临时 clone 的 git identity；
+  静态 sed 分析在确认 PATH 查找路径仍为 `/bin` 或 `/usr/bin` 后，接受发行版
+  coreutils 的符号链接目标（如 `/usr/lib/cargo/bin/coreutils/cat`）。
 - **CI 与文档**：CI 将 `go-tests-server` 与 `go-tests-other` 分开，各自使用全新
   PostgreSQL（`server.New` 会恢复持久化任务，避免跨包夹具污染），覆盖全部 Go 包；
   前端改为运行 17 个测试文件（138 项）、`npm audit` 与静态构建；技能脚本增加依赖
@@ -829,7 +833,8 @@ type RunRequest struct {
   `build.sh` 已验证把更新公钥注入构建二进制；前端 `npm ci`/`npm test`
   （17 文件、138 项）与 `npm run build:static` 通过，web/技能脚本 `npm audit` 为 0，
   技能 Python 3 项测试通过；`scripts/deploy_test.sh` 全部通过。CI 的 PostgreSQL
-  服务版本为 16；本次未实际运行 GitHub Actions/Release 工作流。
+  服务版本为 16；随后实际运行 GitHub Actions，main 分支 CI 全部作业通过；Release
+  工作流仍未运行。
 - **未完成/边界**：服务器实例已销毁，未部署验证；发布签名密钥与 Docker Hub 凭据
   需维护者在 GitHub 配置；`release.yml` 只构建控制面/网关/沙箱镜像，runner/cairn
   sidecar 镜像仍需按各自 README 构建并另行执行 Trivy 镜像扫描；本机无 Docker
