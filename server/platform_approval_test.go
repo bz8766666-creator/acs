@@ -33,7 +33,7 @@ func TestSeedPlatformToolApproval(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
-	defer pg.Close()
+	t.Cleanup(func() { _ = pg.Close() })
 
 	const flag = "test_intercept_platform_tools_v1"
 	ruleName := fmt.Sprintf("[test] platform approval %v", time.Now().UnixNano())
@@ -57,6 +57,11 @@ func TestSeedPlatformToolApproval(t *testing.T) {
 			_, _ = pg.Exec(`DELETE FROM settings WHERE key=$1`, "intercept_enabled_tools")
 		}
 	})
+	// A previous interrupted run may have left a test rule with a different
+	// timestamp. It would otherwise outrank the rule created below.
+	if _, err := pg.Exec(`DELETE FROM intercept_rules WHERE name LIKE '[test] platform approval %'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pg.Exec(`DELETE FROM intercept_rules WHERE name=$1`, ruleName); err != nil {
 		t.Fatal(err)
 	}

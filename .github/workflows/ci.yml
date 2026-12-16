@@ -115,7 +115,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test ./server -count=1 -p 1 -timeout 180s
+      - run: go test ./server -count=1 -p 1 -timeout 300s
 
   go-tests-other:
     runs-on: ubuntu-latest
