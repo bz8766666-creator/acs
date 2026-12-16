@@ -109,7 +109,7 @@ jobs:
           # 兼容首次部署尚未含此配置的历史正式版；CLI 部署不受此开关影响。
           jq -n '{"$schema":"https://openapi.vercel.sh/vercel.json", framework:"nextjs", installCommand:"npm ci", buildCommand:"npm run build", git:{deploymentEnabled:false}}' > web/vercel.json
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.release.outputs.current == 'true'
         with:
           node-version: "22"
