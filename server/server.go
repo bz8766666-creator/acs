@@ -135,8 +135,12 @@ type Server struct {
 
 	// Cold task archives run through one persistent FIFO worker. The buffered wake
 	// channel coalesces enqueue bursts; the database remains the source of truth.
-	archiveWake       chan struct{}
-	archiveWG         sync.WaitGroup
+	archiveWake chan struct{}
+	archiveWG   sync.WaitGroup
+	// Startup MCP discovery can still be launching/stopping a stdio server when
+	// shutdown begins. Track it so Close can wait before data directories and
+	// sandboxes disappear.
+	mcpDiscoveryWG    sync.WaitGroup
 	credentialWake    chan struct{}
 	proxyReconnect    proxyReconnectSupervisor
 	proxyPoolWake     chan struct{}
@@ -327,7 +331,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if m.pg != nil {
 		// Fill the tool cache for any enabled MCP (notably browser MCP) AFTER
 		// initSandbox so stdio discovery runs inside the sandbox container.
-		go s.discoverEmptyMCPsOnStartup()
+		s.mcpDiscoveryWG.Add(1)
+		go func() {
+			defer s.mcpDiscoveryWG.Done()
+			s.discoverEmptyMCPsOnStartup()
+		}()
 	}
 	s.ensureProxySupervisor()
 	s.proxyPoolWG.Add(1)
@@ -348,9 +356,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	return s
 }
 
-// Close waits for proxy pool supervision to stop and stops running sandboxes before DB close.
+// Close waits for MCP discovery and proxy pool supervision to stop and stops
+// running sandboxes before DB close.
 func (s *Server) Close() {
 	if s != nil {
+		s.mcpDiscoveryWG.Wait()
 		s.proxyPoolWG.Wait()
 		if s.proxyRoutes != nil {
 			s.proxyRoutes.mu.Lock()

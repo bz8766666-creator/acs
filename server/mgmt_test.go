@@ -18,6 +18,7 @@ func TestMgmtAPI(t *testing.T) {
 		t.Skip("postgres unavailable — skipping management API test")
 	}
 	td := t.TempDir()
+	t.Cleanup(func() { _ = m.Close() })
 	s := newTestServer(t, m, td, td, td)
 	h := s.Handler()
 	tok, err := signJWT(s.jwtKey)
