@@ -44,7 +44,7 @@ jobs:
     steps:
       - name: Select a published, complete, latest release
         id: release
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           REQUESTED_TAG: ${{ inputs.tag || github.event.release.tag_name }}
         with:
@@ -175,7 +175,7 @@ jobs:
       - name: Check latest release again before publishing
         if: steps.release.outputs.current == 'true'
         id: publish
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         with:
