@@ -31,7 +31,7 @@ type PathPrefixMove struct{ From, FromSeparator, To, ToSeparator string }
 
 // backupSkippedTables are neither exported nor replaced: server_logs is this
 // process's own runtime log ring, not data worth migrating.
-var backupSkippedTables = map[string]bool{"server_logs": true}
+var backupSkippedTables = map[string]bool{"server_logs": true, "schema_migrations": true}
 
 // tableColumnsSQL lists every ordinary table of the application schema with its
 // writable columns. Generated columns cannot be COPY'd in, so they are left out.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 )
+
 func TestChatMentionScheduleParsing(t *testing.T) {
 	refs, err := parseChatMentions("请修改 @[计划任务#3 夜间扫描] 和 @[schedule#3 重复] 以及 @[schedule#9 应急复测] 和 @[计划#12 周末巡检]")
 	if err != nil {
@@ -27,7 +28,6 @@ func TestChatMentionScheduleParsing(t *testing.T) {
 	}
 }
 
-
 func TestChatScheduleToolsAndServerClock(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if dsn == "" {
@@ -37,7 +37,7 @@ func TestChatScheduleToolsAndServerClock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open pg: %v", err)
 	}
-	defer pg.Close()
+	t.Cleanup(func() { _ = pg.Close() })
 
 	m := &Manager{
 		pg:    pg,
@@ -61,6 +61,7 @@ func TestChatScheduleToolsAndServerClock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
 
 	// 1. Create schedule from chat tool with proxy_mode=pool.
 	createTool := s.toolCreateTaskSchedule()

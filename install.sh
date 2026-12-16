@@ -115,6 +115,9 @@ JSON
            "npm not found: building backend WITHOUT embedded frontend (run npm run dev separately)"
     CGO_ENABLED=0 go build -o artex ./cmd/artex
   fi
+  # T5.2/T5.3 migration CLIs: not needed to run ARTEX, but kept next to it for local builds.
+  CGO_ENABLED=0 go build -trimpath -o cairn-import ./cmd/cairn-import
+  CGO_ENABLED=0 go build -trimpath -o cairn-retire ./cmd/cairn-retire
   ok_l "编译完成 → ./artex" "Build complete -> ./artex"
 
   info_l "启动…（Ctrl-C 退出）" "Starting... (Ctrl-C to exit)"

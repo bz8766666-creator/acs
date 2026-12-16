@@ -380,6 +380,34 @@ func TestDockerClientSendsProxyTokenHeader(t *testing.T) {
 	}
 }
 
+func TestDockerClientNegotiatesAPIVersion(t *testing.T) {
+	var paths []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/_ping") {
+			w.Header().Set("Api-Version", "1.47")
+			_, _ = w.Write([]byte("OK"))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	dc, err := newDockerClient(ts.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dc.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping failed: %v", err)
+	}
+	if dc.apiVersion != dockerClientMaxAPIVersion {
+		t.Fatalf("apiVersion = %q, want %q", dc.apiVersion, dockerClientMaxAPIVersion)
+	}
+	if len(paths) < 2 || paths[0] != "/_ping" || paths[1] != "/v1.44/_ping" {
+		t.Fatalf("ping paths = %#v, want unversioned negotiation then /v1.44/_ping", paths)
+	}
+}
+
 func TestConfigDockerProxyNeedsUpgrade(t *testing.T) {
 	cases := []struct {
 		name string

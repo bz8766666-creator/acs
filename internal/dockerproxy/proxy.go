@@ -305,6 +305,11 @@ func copyUpstreamResponse(w http.ResponseWriter, status int, hdr http.Header, bo
 	if ct := hdr.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
+	// Preserve the daemon API version so ARTEX can negotiate instead of
+	// hard-coding a version that new Docker Engine releases reject.
+	if v := hdr.Get("Api-Version"); v != "" {
+		w.Header().Set("Api-Version", v)
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

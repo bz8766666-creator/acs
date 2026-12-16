@@ -21,6 +21,7 @@ assert_contains() {
 
 # 1. Syntax check all shell scripts
 bash -n "$REPO_ROOT/scripts/deploy-lib.sh"
+bash -n "$REPO_ROOT/scripts/retire-cairn.sh"
 bash -n "$REPO_ROOT/install.sh"
 bash -n "$REPO_ROOT/update.sh"
 bash -n "$REPO_ROOT/build.sh"
@@ -77,6 +78,11 @@ pass "tag normalization and env helpers"
   ARTEX_LANG= TZ=UTC "$REPO_ROOT/install.sh" --help > "$TMP_DIR/install-en.out"
   assert_contains "$TMP_DIR/install-zh.out" "用法: ./install.sh" "install.sh --help outputs zh for Asia/Shanghai"
   assert_contains "$TMP_DIR/install-en.out" "Usage: ./install.sh" "install.sh --help outputs en for UTC"
+
+  ARTEX_LANG= TZ=Asia/Shanghai "$REPO_ROOT/scripts/retire-cairn.sh" --help > "$TMP_DIR/retire-zh.out"
+  ARTEX_LANG= TZ=UTC "$REPO_ROOT/scripts/retire-cairn.sh" --help > "$TMP_DIR/retire-en.out"
+  assert_contains "$TMP_DIR/retire-zh.out" "用法：" "retire-cairn.sh --help outputs zh for Asia/Shanghai"
+  assert_contains "$TMP_DIR/retire-en.out" "Usage:" "retire-cairn.sh --help outputs en for UTC"
 
   ARTEX_LANG= TZ=Asia/Shanghai "$REPO_ROOT/build.sh" --help > "$TMP_DIR/build-zh.out"
   ARTEX_LANG= TZ=UTC "$REPO_ROOT/build.sh" --help > "$TMP_DIR/build-en.out"
@@ -947,5 +953,79 @@ ENV
   assert_contains "$TMP_DIR/rec13c.out" "git pull could not fast-forward" "13c: warns about diverged branch"
 )
 pass "git pull conflict auto-backup and overwrite for managed deploy scripts (preserving source & diverged commits)"
+
+# 14. T5.3 Cairn migration flag gates sidecar token provisioning; default is retired
+(
+  mig_dir="$TMP_DIR/cairn-mig"
+  mkdir -p "$mig_dir"
+  cp "$REPO_ROOT/docker-compose.yml" "$mig_dir/docker-compose.yml"
+  cp -R "$STATE_STUB" "$TMP_DIR/stub-state-cairn" 2>/dev/null || mkdir -p "$TMP_DIR/stub-state-cairn"
+  cat > "$mig_dir/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=latest
+POSTGRES_PASSWORD=pw
+ENV
+  (
+    cd "$mig_dir"
+    PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$TMP_DIR/stub-state-cairn" \
+      bash -c '. "$1/scripts/deploy-lib.sh" && prepare_env_for_docker "" .env' _ "$REPO_ROOT" >/dev/null 2>&1
+  )
+  assert_eq "$(cd "$mig_dir" && . "$REPO_ROOT/scripts/deploy-lib.sh" && env_get CAIRN_MIGRATION_ENABLED .env)" "false" \
+    "CAIRN_MIGRATION_ENABLED defaults to false"
+  assert_eq "$(cd "$mig_dir" && . "$REPO_ROOT/scripts/deploy-lib.sh" && env_get CAIRN_SIDECAR_TOKEN .env)" "" \
+    "sidecar token is not provisioned while migration is disabled"
+
+  cat >> "$mig_dir/.env" <<'ENV'
+CAIRN_MIGRATION_ENABLED=true
+ENV
+  (
+    cd "$mig_dir"
+    PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$TMP_DIR/stub-state-cairn" \
+      bash -c '. "$1/scripts/deploy-lib.sh" && prepare_env_for_docker "" .env' _ "$REPO_ROOT" >/dev/null 2>&1
+  )
+  [ -n "$(cd "$mig_dir" && . "$REPO_ROOT/scripts/deploy-lib.sh" && env_get CAIRN_SIDECAR_TOKEN .env)" ] \
+    || fail "sidecar token must be generated when CAIRN_MIGRATION_ENABLED=true"
+  [ -d "$mig_dir/data/cairn" ] || fail "data/cairn directory must exist when migration is enabled"
+)
+assert_contains "$REPO_ROOT/docker-compose.yml" 'profiles: ["cairn-migrate"]' "Cairn sidecar is behind the cairn-migrate profile"
+pass "T5.3 Cairn migration flag gates not-yet-retired sidecar provisioning"
+
+# 15. T5.3 retire-cairn.sh check mode wiring (stubbed docker)
+(
+  RC="$TMP_DIR/retire-check"
+  mkdir -p "$RC/scripts" "$RC/data/cairn" "$TMP_DIR/bin-retire"
+  cp "$REPO_ROOT/scripts/retire-cairn.sh" "$REPO_ROOT/scripts/deploy-lib.sh" "$RC/scripts/"
+  chmod +x "$RC/scripts/retire-cairn.sh"
+  cp "$REPO_ROOT/docker-compose.yml" "$RC/docker-compose.yml"
+  cat > "$RC/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=latest
+POSTGRES_PASSWORD=pw
+ENV
+  : > "$RC/data/cairn/cairn.db"
+  cat > "$TMP_DIR/bin-retire/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s
+' "$*" >> "${ARTEX_TEST_RETIRE_LOG:?}"
+exit 0
+STUB
+  chmod +x "$TMP_DIR/bin-retire/docker"
+  ( cd "$RC" && PATH="$TMP_DIR/bin-retire:$PATH" ARTEX_TEST_RETIRE_LOG="$TMP_DIR/retire-docker.log" \
+      ./scripts/retire-cairn.sh --check --skip-host-checks --allow-missing-evidence ) >"$TMP_DIR/retire-check.out" 2>&1 \
+    || { cat "$TMP_DIR/retire-check.out"; fail "15: retire-cairn.sh --check must succeed with a clean stub"; }
+  assert_contains "$TMP_DIR/retire-docker.log" "compose -f docker-compose.yml run --rm --entrypoint /app/cairn-retire" \
+    "15: retire check runs cairn-retire in the artex container"
+  assert_contains "$TMP_DIR/retire-docker.log" "-snapshot /cairn-snapshot/cairn.db -data /app/data" \
+    "15: retire check verifies the read-only snapshot inside the container"
+  assert_contains "$TMP_DIR/retire-docker.log" "-allow-missing-evidence" \
+    "15: retire check forwards allow-missing-evidence"
+  [ -d "$RC/data/cairn/retire" ] || fail "15: retire report directory was not created"
+  rm -f "$RC/data/cairn/cairn.db"
+  if ( cd "$RC" && PATH="$TMP_DIR/bin-retire:$PATH" ARTEX_TEST_RETIRE_LOG="$TMP_DIR/retire-docker2.log" \
+      ./scripts/retire-cairn.sh --check --skip-host-checks ) >"$TMP_DIR/retire-nosnap.out" 2>&1; then
+    fail "15: retire check must fail when the snapshot is missing"
+  fi
+)
+pass "T5.3 retire-cairn.sh check mode gating"
 
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/internal/toolguard"
@@ -534,6 +535,23 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
+	if s.m != nil && s.m.pg != nil {
+		taskID := intercept.TaskIDFromContext(ctx)
+		u, perr := url.Parse(rawURL)
+		if perr != nil || u.Hostname() == "" {
+			return actool.Errorf("http url 无效"), nil
+		}
+		if taskID <= 0 {
+			return actool.Errorf("【ARTEX 平台管控·非目标防御】当前调用未绑定任务，无法验证授权测试范围；请先创建任务并登记 task_scope"), nil
+		}
+		allowed, reason := s.checkTargetScope(ctx, taskID, u.Hostname())
+		if !allowed {
+			if reason == "" {
+				reason = "目标不在当前任务的授权测试范围（task_scope）内"
+			}
+			return actool.Errorf("【ARTEX 平台管控·非目标防御】此调用被平台拦截。原因：" + reason), nil
+		}
+	}
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(maskSecrets(err.Error())), nil

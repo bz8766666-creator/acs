@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/agentruntime"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
@@ -127,7 +129,17 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// Description rides in the user message (same channel as the goal), NOT via the
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
-	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
+	var scopeRows []db.TaskScope
+	if as != nil && taskID > 0 {
+		scopeRows, _ = as.ListTaskScope(taskID)
+	}
+	ctx = EnsureTaskPromptContext(ctx, taskID, goalText, scopeRows)
+	if err := ensureRuntime("goals"); err != nil {
+		log.Printf("[goals] %v", err)
+		return nil
+	}
+	tc := TaskPromptContextFrom(ctx)
+	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{TaskID: tc.TaskID, TaskGoal: tc.TaskGoal, TaskScope: tc.TaskScope, RunID: tc.RunID, DataDir: dataDir, Now: nowStr()})
 	// set_constraints 始终可用(不依赖 asset store):正文已含「先抽操作约束再拆目标」这步
 	// (可在 agent 编辑页改措辞),这里只需接上工具。
 	tools := []actool.CoreTool{tsx.setGoals(), tsx.setConstraints()}
@@ -150,17 +162,25 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 			emit(r)
 		}
 	}
-	captureRun(ctx, agentcore.Options{
-		Provider:               prov,
-		SystemPrompt:           []string{sys},
-		Tools:                  tools,
-		PermissionMode:         acperm.ModeBypass,
-		DisableBackgroundTasks: true,
-		// 3 步(抽约束 → 登记范围 → 拆目标)各需一次工具调用,给足回合避免收尾前漏调 set_goals。
-		MaxTurns:     8,
-		NonStreaming: nonStreaming, // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:    maxTokens,    // 0 = 不发上限,由服务端默认值决定
-	}, userMsg, captureEmit)
+	_, runErr := runWithRuntime(ctx, "goals", agentruntime.RunRequest{
+		TaskID: taskID, Prompt: userMsg, WorkDir: dataDir,
+	}, func(ctx context.Context) (string, string, error) {
+		_, reason, err := captureRun(ctx, agentcore.Options{
+			Provider:               prov,
+			SystemPrompt:           []string{sys},
+			Tools:                  tools,
+			PermissionMode:         acperm.ModeBypass,
+			DisableBackgroundTasks: true,
+			// 3 步(抽约束 → 登记范围 → 拆目标)各需一次工具调用,给足回合避免收尾前漏调 set_goals。
+			MaxTurns:     8,
+			NonStreaming: nonStreaming, // 该 profile 选非流式时走 Provider.Complete
+			MaxTokens:    maxTokens,    // 0 = 不发上限,由服务端默认值决定
+		}, userMsg, captureEmit)
+		return "", string(reason), err
+	})
+	if runErr != nil {
+		log.Printf("[goals] runtime run failed: %v", runErr)
+	}
 	// set_goals persisted the goals directly; read them back so the caller sees what
 	// was written (empty slice ⇒ the LLM produced nothing ⇒ caller falls back).
 	if ts == nil {

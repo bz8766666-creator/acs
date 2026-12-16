@@ -18,6 +18,9 @@
 #   ARTEX_SKIP_FRONTEND=1             Reuse server/webui/dist (for CI artifact builds).
 #   ARTEX_SKIP_NPM_CI=1               Skip npm ci while rebuilding the frontend.
 #   ARTEX_GOSUMDB=sum.golang.org      Go checksum database.
+#   ARTEX_UPDATE_SIGNING_PUBLIC_KEY=  Base64 Ed25519 public key embedded in the
+#                                     server binary; makes self-update verify
+#                                     SHA256SUMS.sig. Official releases set this.
 set -euo pipefail
 
 cd "$(cd "$(dirname "$0")" && pwd)"
@@ -189,6 +192,11 @@ package_binary() {
   rm -rf "$package_root" "$archive"
   mkdir -p "$package_root"
   cp "$binary" "$package_root/"
+  for extra_name in cairn-import cairn-retire; do
+    extra_bin="$(dirname "$binary")/${extra_name}"
+    [ "$goos" = "windows" ] && extra_bin="${extra_bin}.exe"
+    if [ -f "$extra_bin" ]; then cp "$extra_bin" "$package_root/"; fi
+  done
   # 守护启动脚本是正式入口：页面上的一键更新要靠它在进程退出后重新拉起，
   # 直接跑 artex 本体的话更新完就再也起不来了。按目标系统只带对应的那一份。
   if [ "$goos" = "windows" ]; then
@@ -228,6 +236,10 @@ build_target() {
   mkdir -p "$(dirname "$output")"
 
   info_l "编译 ${goos}/${goarch}，版本 ${ARTEX_BUILD_VERSION}" "Building ${goos}/${goarch}, version ${ARTEX_BUILD_VERSION}"
+  update_ldflags=""
+  if [ -n "${ARTEX_UPDATE_SIGNING_PUBLIC_KEY:-}" ]; then
+    update_ldflags=" -X github.com/Autumn-27/artex/selfupdate.releaseSigningPublicKey=${ARTEX_UPDATE_SIGNING_PUBLIC_KEY}"
+  fi
   GOSUMDB="$ARTEX_GOSUMDB" \
   CGO_ENABLED=0 \
   GOOS="$goos" \
@@ -235,12 +247,37 @@ build_target() {
   go build \
     -tags embedui \
     -trimpath \
-    -ldflags "-s -w -buildid= -X main.version=${ARTEX_BUILD_VERSION}" \
+    -ldflags "-s -w -buildid= -X main.version=${ARTEX_BUILD_VERSION}${update_ldflags}" \
     -o "$output" \
     ./cmd/artex
 
   compress_binary "$output" "$goos"
-  if command -v file >/dev/null 2>&1; then file "$output"; fi
+
+  # Migration/retirement CLIs ship next to the server binary. They are separate
+  # commands so a one-off import or retirement check cannot be triggered by
+  # normal startup.
+  extra_bins=()
+  for extra_spec in "cairn-import:./cmd/cairn-import" "cairn-retire:./cmd/cairn-retire"; do
+    extra_name="${extra_spec%%:*}"
+    extra_pkg="${extra_spec#*:}"
+    [ "$goos" = "windows" ] && extra_name="${extra_name}.exe"
+    extra_output="$(dirname "$output")/${extra_name}"
+    info_l "编译辅助命令 ${extra_name} ${goos}/${goarch}" "Building helper ${extra_name} ${goos}/${goarch}"
+    GOSUMDB="$ARTEX_GOSUMDB" \
+    CGO_ENABLED=0 \
+    GOOS="$goos" \
+    GOARCH="$goarch" \
+    go build \
+      -trimpath \
+      -ldflags "-s -w -buildid=" \
+      -o "$extra_output" \
+      "$extra_pkg"
+    extra_bins+=("$extra_output")
+  done
+
+  if command -v file >/dev/null 2>&1; then
+    file "$output" "${extra_bins[@]}"
+  fi
   if [ "$ARTEX_PACKAGE" = "1" ]; then package_binary "$output" "$goos" "$goarch"; fi
   ok_l "编译完成：$output" "Build complete: $output"
 }

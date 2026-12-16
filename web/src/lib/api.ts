@@ -214,6 +214,10 @@ export interface McpServerToken {
   last_used_at: string | null;
   revoked_at: string | null;
   created_at: string;
+  kind?: "api" | "agent_run" | string;
+  agent_key?: string;
+  task_id?: number;
+  run_id?: string;
 }
 
 export interface McpServerTokenInput {
@@ -236,6 +240,9 @@ export interface McpServerAuditEntry {
   remote_addr: string;
   duration_ms: number;
   created_at: string;
+  agent_key?: string;
+  run_id?: string;
+  task_id?: number;
 }
 
 export class ApiError extends Error {
@@ -1576,6 +1583,9 @@ export const api = {
     rate_per_second?: number;
     rate_per_minute?: number;
     context_window_k?: number;
+    input_cost_per_mtok?: number;
+    output_cost_per_mtok?: number;
+    cached_input_cost_per_mtok?: number;
     thinking_type?: string; // ""(不发送)|"disabled"|"enabled"
     reasoning_effort?: string; // ""(不发送)|"low"|"medium"|"high"|"xhigh"|"max"
     priority?: number; // 轮询顺位，越大越先用
@@ -1704,6 +1714,8 @@ export const api = {
       trigger_run_mode?: "serial" | "parallel";
       trigger_merge_mode?: "by_task" | "all" | "none";
       trigger_max_parallel?: number;
+      runtime?: string;
+      tool_policy?: { allow?: string[]; deny?: string[] };
     },
   ) => put<{ ok: boolean }>(`/agents/${key}/config`, patch),
   agentPromptVersions: (key: string) =>
@@ -1712,9 +1724,19 @@ export const api = {
     get<{ variables: PromptVar[] }>(`/agents/${key}/variables`).then((r) => arr(r.variables)),
   previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>) =>
     post<{ rendered: string; error?: string }>(`/agents/${key}/prompt/preview`, { template, sample }),
-  getAgentVisibility: (key: string) => get<{ mcp: number[]; skill: string[] }>(`/agents/${key}/visibility`),
-  setAgentVisibility: (key: string, mcp: number[], skill: string[]) =>
-    put<{ ok: boolean }>(`/agents/${key}/visibility`, { mcp, skill }),
+  getAgentVisibility: (key: string) =>
+    get<{ mcp: number[]; mcp_tools?: Record<string, Record<string, boolean>>; skill: string[] }>(`/agents/${key}/visibility`),
+  setAgentVisibility: (
+    key: string,
+    mcp: number[],
+    skill: string[],
+    mcpTools?: Record<string, Record<string, boolean>>,
+  ) =>
+    put<{ ok: boolean }>(`/agents/${key}/visibility`, {
+      mcp,
+      skill,
+      ...(mcpTools !== undefined ? { mcp_tools: mcpTools } : {}),
+    }),
 
   // ---- tools (内置工具目录) ----
   tools: () => get<{ tools: Tool[] }>("/tools").then((r) => arr(r.tools)),

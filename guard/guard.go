@@ -34,6 +34,7 @@ type Guard struct {
 	attrib      map[string]int // failure attribution counts (Observer / G5)
 	reg         *hook.Registry
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
+	scopeCheck  TargetScopeChecker     // optional task-scope authorization gate
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -54,6 +55,13 @@ func newGuard(ic *intercept.Interceptor) *Guard {
 // Hooks returns the hook registry to attach to an agent session.
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
+// SetTargetScopeChecker installs the task-scope authorization gate.
+func (g *Guard) SetTargetScopeChecker(fn TargetScopeChecker) {
+	g.mu.Lock()
+	g.scopeCheck = fn
+	g.mu.Unlock()
+}
+
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	// Extract the shell-command surface for the audit log: Bash + the interactive-shell
 	// tools (shell_open's command, shell_send's text). Destructive/exfil gating is no
@@ -73,6 +81,9 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		}
 		_ = json.Unmarshal(ev.Input, &in)
 		cmd = in.Text
+	}
+	if blocked, msg := g.checkTargetScope(ctx, ev.ToolName, ev.Input); blocked {
+		return g.block(ev.ToolName, msg, cmd)
 	}
 	g.record(ev.ToolName, "allow", "", cmd)
 	return g.applyIntercept(ctx, ev)

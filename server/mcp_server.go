@@ -30,7 +30,11 @@ import (
 const (
 	mcpEndpointPath = "/mcp"
 	mcpMaxBodyBytes = 1 << 20
-	mcpCallTimeout  = 2 * time.Minute
+	// Sync tools may take longer than the old 2-minute cap; genuinely long jobs
+	// (probe/Strix) run asynchronously and return a receipt instead of holding
+	// the HTTP request open.
+	mcpCallTimeout  = 30 * time.Minute
+	mcpAsyncTimeout = 30 * time.Minute
 	mcpAuditArgsMax = 2000
 	mcpAuditResMax  = 500
 )
@@ -213,7 +217,7 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request) {
 	case "tools/list":
 		out := make([]map[string]any, 0)
 		for _, tool := range s.mcpTools() {
-			if !token.HasScope(tool.Scope) {
+			if !s.mcpToolAllowed(token, tool) {
 				continue
 			}
 			out = append(out, map[string]any{
@@ -291,20 +295,22 @@ func (s *Server) serveMCPToolCall(ctx context.Context, w http.ResponseWriter, st
 	start := time.Now()
 	var result actool.Result
 	switch {
-	case !token.HasScope(tool.Scope):
-		result = actool.Errorf(fmt.Sprintf("访问令牌没有 %s 权限，无法调用 %s", tool.Scope, tool.Name))
+	case !s.mcpToolAllowed(token, *tool):
+		if !token.HasScope(tool.Scope) {
+			result = actool.Errorf(fmt.Sprintf("访问令牌没有 %s 权限，无法调用 %s", tool.Scope, tool.Name))
+		} else {
+			result = actool.Errorf("当前令牌/agent 的工具策略不允许调用 " + tool.Name)
+		}
 	case args[0] != '{':
 		result = actool.Errorf("arguments 必须是 JSON 对象")
+	case tool.Async:
+		s.serveMCPAsyncTool(w, store, token, req, *tool, args, remote, start)
+		return
 	default:
 		result = s.runMCPTool(ctx, tool, token, args)
 	}
 	text := result.Flatten()
-	if err := store.InsertMCPAudit(db.MCPAuditEntry{
-		TokenID: token.ID, TokenName: token.Name, Tool: tool.Name,
-		Args: truncateRunes(compactJSON(args), mcpAuditArgsMax), OK: !result.IsError,
-		Result: truncateRunes(text, mcpAuditResMax), RemoteAddr: remote,
-		DurationMS: time.Since(start).Milliseconds(),
-	}); err != nil {
+	if err := store.InsertMCPAudit(s.mcpAuditEntry(token, tool.Name, args, result, remote, time.Since(start))); err != nil {
 		log.Printf("[mcp-server] 审计写入失败(token=%d tool=%s): %v", token.ID, tool.Name, err)
 	}
 	writeMCPResult(w, req.ID, map[string]any{
@@ -450,9 +456,27 @@ func (s *Server) createMCPServerToken(w http.ResponseWriter, r *http.Request) {
 		MaxActiveTasks  int      `json:"max_active_tasks"`
 		MaxTasksPerHour int      `json:"max_tasks_per_hour"`
 		ExpiresInDays   int      `json:"expires_in_days"` // 0 = 永不过期
+		Kind            string   `json:"kind"`
+		AgentKey        string   `json:"agent_key"`
+		TaskID          int64    `json:"task_id"`
+		RunID           string   `json:"run_id"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	// agent_run tokens are internal-only (short-lived, agent/task-bound); never
+	// allow a public admin request to mint one or to bind an API token to an agent.
+	if strings.TrimSpace(req.Kind) != "" && !strings.EqualFold(strings.TrimSpace(req.Kind), db.APITokenKindAPI) {
+		writeErr(w, 400, "agent_run 令牌只能由 ARTEX 内部签发，不能通过管理 API 创建")
+		return
+	}
+	if strings.TrimSpace(req.AgentKey) != "" || strings.TrimSpace(req.RunID) != "" {
+		writeErr(w, 400, "agent_key/run_id 只能由内部 run 令牌使用")
+		return
+	}
+	if req.TaskID < 0 {
+		writeErr(w, 400, "task_id 无效")
 		return
 	}
 	if req.ExpiresInDays < 0 || req.ExpiresInDays > 3650 {
@@ -462,6 +486,7 @@ func (s *Server) createMCPServerToken(w http.ResponseWriter, r *http.Request) {
 	in := db.APITokenInput{
 		Name: req.Name, Scopes: req.Scopes, CompanyIDs: req.CompanyIDs,
 		MaxActiveTasks: req.MaxActiveTasks, MaxTasksPerHour: req.MaxTasksPerHour,
+		Kind: db.APITokenKindAPI, TaskID: req.TaskID,
 	}
 	if req.ExpiresInDays > 0 {
 		expires := time.Now().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)

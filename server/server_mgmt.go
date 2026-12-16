@@ -25,6 +25,8 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept/jev"
+	"github.com/Autumn-27/artex/internal/agentruntime"
+	"github.com/Autumn-27/artex/internal/builtinskills"
 	"github.com/Autumn-27/artex/llmhttp"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
@@ -372,9 +374,11 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		// llm_profile_id 三态:字段缺省=不动;显式 null=解绑(跟随任务/全局);数字=绑定该 profile。
 		LLMProfileID json.RawMessage `json:"llm_profile_id"`
 		// P3 触发后处理策略(三者一起可选,提供任一即整体写入;未提供则不动)。
-		TriggerRunMode     *string `json:"trigger_run_mode"`
-		TriggerMergeMode   *string `json:"trigger_merge_mode"`
-		TriggerMaxParallel *int    `json:"trigger_max_parallel"`
+		TriggerRunMode     *string         `json:"trigger_run_mode"`
+		TriggerMergeMode   *string         `json:"trigger_merge_mode"`
+		TriggerMaxParallel *int            `json:"trigger_max_parallel"`
+		Runtime            *string         `json:"runtime"`
+		ToolPolicy         json.RawMessage `json:"tool_policy"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -435,6 +439,27 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.Runtime != nil {
+		rt, err := ValidateRuntimeName(*req.Runtime)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if err := pg.SetAgentRuntime(a.Key, rt); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.ToolPolicy != nil {
+		if _, err := agentruntime.ParseToolPolicy(req.ToolPolicy); err != nil {
+			writeErr(w, 400, "tool_policy 格式错误: "+err.Error())
+			return
+		}
+		if err := pg.SetAgentToolPolicy(a.Key, req.ToolPolicy); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	// P3 触发策略:三者作为一组写入(SetAgentTriggerBehavior 一次写三列),缺的字段用
 	// 当前存量值回填,避免只传一个把另两个覆盖成默认。
 	if req.TriggerRunMode != nil || req.TriggerMergeMode != nil || req.TriggerMaxParallel != nil {
@@ -490,7 +515,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	if vers == nil {
 		vers = []db.PromptVersion{}
 	}
-	mcp, _ := pg.AgentVisible(a.ID, "mcp")
+	mcp, mcpTools := mcpVisibilityPayload(pg, a.ID)
 	sk, _ := pg.AgentSkillNames(a.ID)
 	if sk == nil {
 		sk = []string{}
@@ -508,7 +533,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"agent": agentDTO(a), "prompt": cur, "variables": vars, "versions": vers,
-		"visibility":   map[string]any{"mcp": mcp, "skill": sk},
+		"visibility":   map[string]any{"mcp": mcp, "mcp_tools": mcpTools, "skill": sk},
 		"llm_profiles": llmProfiles, // 可绑定的 LLM 配置候选
 
 		"wrapup_prompt":            a.WrapupPrompt,                  // 已保存的收尾提示词(空=用内置默认)
@@ -721,12 +746,12 @@ func (s *Server) pgGetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	mcp, _ := pg.AgentVisible(a.ID, "mcp")
+	mcp, mcpTools := mcpVisibilityPayload(pg, a.ID)
 	sk, _ := pg.AgentSkillNames(a.ID)
 	if sk == nil {
 		sk = []string{}
 	}
-	writeJSON(w, 200, map[string]any{"mcp": mcp, "skill": sk})
+	writeJSON(w, 200, map[string]any{"mcp": mcp, "mcp_tools": mcpTools, "skill": sk})
 }
 
 func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
@@ -735,14 +760,31 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		MCP   []int64  `json:"mcp"`
-		Skill []string `json:"skill"`
+		MCP      []int64                     `json:"mcp"`
+		MCPTools *map[string]map[string]bool `json:"mcp_tools"`
+		Skill    []string                    `json:"skill"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := pg.SetAgentVisibilityKind(a.ID, "mcp", body.MCP); err != nil {
+	toolRules := map[int64]map[string]bool{}
+	if body.MCPTools != nil {
+		allMCP, _ := pg.ListMCP()
+		valid := map[int64]bool{}
+		for _, m := range allMCP {
+			valid[m.ID] = true
+		}
+		for idText, rules := range *body.MCPTools {
+			id, err := strconv.ParseInt(idText, 10, 64)
+			if err != nil || !valid[id] {
+				writeErr(w, 400, "mcp_tools 含无效的 MCP 服务器 id")
+				return
+			}
+			toolRules[id] = rules
+		}
+	}
+	if err := pg.SetAgentMCPVisibility(a.ID, body.MCP, toolRules, body.MCPTools != nil); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -992,6 +1034,9 @@ type skillFileNode struct {
 	Compatibility string   `json:"compatibility,omitempty"`
 	MCPs          []string `json:"mcps,omitempty"`
 	Files         []string `json:"files"`
+	// Hash is a deterministic content hash of the skill directory, used to track
+	// built-in skill versions and detect local modifications.
+	Hash string `json:"hash,omitempty"`
 	// Usage ledger (db/skill_usage.go). Calls is 0 and LastUsed nil for a skill that
 	// was never invoked — the ledger only has rows for skills agents actually loaded.
 	Calls    int        `json:"calls"`
@@ -1047,6 +1092,9 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 		node.Files, _ = walkSkillFiles(filepath.Join(s.skillDir, dirName))
 		if node.Files == nil {
 			node.Files = []string{}
+		}
+		if hash, err := builtinskills.HashDir(filepath.Join(s.skillDir, dirName)); err == nil {
+			node.Hash = hash
 		}
 		nodes = append(nodes, node)
 	}
@@ -2219,6 +2267,10 @@ func containsString(list []string, target string) bool {
 var globalPromptVars = []db.PromptVar{
 	{Name: "Now", Description: "服务端当前时间（每次运行实时刷新；可与固定起始时间相减判断已用时长）", Example: "2026-08-11 14:30:00 CST", Source: "runtime"},
 	{Name: "DataDir", Description: "服务端数据根目录（所有任务/会话产物的根；各 agent 实际写盘在其下的子目录，如 <DataDir>/<taskID>）", Example: "/app/data", Source: "runtime"},
+	{Name: "TaskID", Description: "当前任务 id（任务内运行；非任务会话为空）", Example: "72", Source: "runtime"},
+	{Name: "TaskGoal", Description: "当前任务的最终目标（任务内运行；触发器和聊天按绑定的任务注入）", Example: "拿到目标系统的受保护 flag", Source: "runtime"},
+	{Name: "TaskScope", Description: "当前任务的授权测试范围（task_scope 归一化摘要）", Example: "root_domain:example.com, ip:10.0.0.0/8", Source: "runtime"},
+	{Name: "RunID", Description: "本次运行唯一标识（用于审计/追踪一次 run）", Example: "run_...", Source: "runtime"},
 }
 
 // withGlobalVars appends the universal runtime vars onto an agent's own catalog,

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "runner": "strix-runner",
+  "strix_version": "1.8.1",
+  "strix_commit": "394a652971850271bb838fd6e3976199bc7415ef",
+  "uv_lock_sha256": "f829e3dfca6545e79bddb7bc23ae16d569d46f940c2603bc29420844fda2b4c3",
+  "uv_lock_upstream_sha256": "b3281d0f100f33b9ee48bf33f39d3b59b2d44c4e9ab808442331cfec0e8a90c2",
+  "base_image": "ghcr.io/usestrix/strix-sandbox@sha256:3f1bf575830745935d8102aadcf70de66e4c3df174ecc375c715c51bf81ca719",
+  "kali_image": "cairn/strix-kali@sha256:7d290ac180af295a9e45265c76341acafe2f2b64d52d757180c1d9781417da7a",
+  "kali_image_tag": "cairn/strix-kali:2026-12-13",
+  "kali_build_date": "2026-12-13",
+  "patches": [
+    "deploy/strix/patches/0001-cli-honor-strix-disable-proxy.patch",
+    "deploy/strix/patches/0002-disable-host-gateway-by-default.patch"
+  ],
+  "local_upstream_patch_files": [
+    "AGENTS.md",
+    "pyproject.toml",
+    "strix/agents/prompts/system_prompt.jinja",
+    "strix/runtime/docker_client.py",
+    "uv.lock"
+  ]
+}

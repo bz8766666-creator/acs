@@ -1,0 +1,49 @@
+# T3.1/T3.2 Strix runner/proxy runtime image.
+#
+# The control-plane binary is prebuilt (CI or server-side Go container); this
+# image also carries a pinned Strix CLI so the T3.2 scan tools can execute.
+# Strix source is fetched at the pinned commit and patched for:
+#   - STRIX_DISABLE_PROXY => library proxy=False
+#   - no default host-gateway injection
+# Runtime images never receive ARTEX DB/master secrets or a host docker.sock.
+ARG TARGETARCH
+ARG STRIX_COMMIT=394a652971850271bb838fd6e3976199bc7415ef
+
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS strixcli
+ARG STRIX_COMMIT
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates git curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir uv
+RUN git clone https://github.com/usestrix/strix.git /opt/strix \
+    && cd /opt/strix && git checkout "$STRIX_COMMIT"
+COPY deploy/strix/patches /tmp/strix-patches
+RUN cd /opt/strix \
+    && for p in /tmp/strix-patches/*.patch; do git apply "$p"; done \
+    && rm -rf /tmp/strix-patches
+RUN cd /opt/strix && uv sync --frozen --no-dev
+
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+ARG TARGETARCH
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+      ca-certificates curl git ripgrep tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home /var/lib/strix-runner --shell /usr/sbin/nologin strix-runner \
+    && mkdir -p /data/jobs /etc/strix /var/lib/strix-runner \
+    && chown -R 10001:10001 /data/jobs /var/lib/strix-runner
+WORKDIR /var/lib/strix-runner
+COPY --from=strixcli /opt/strix /opt/strix
+COPY dist/${TARGETARCH}/strix-runner /usr/local/bin/strix-runner
+COPY deploy/strix/versions.json /etc/strix/versions.json
+RUN chmod 0755 /usr/local/bin/strix-runner /opt/strix/.venv/bin/strix \
+    && chmod 0644 /etc/strix/versions.json
+ENV STRIX_CLI=/opt/strix/.venv/bin/strix \
+    HOME=/tmp \
+    TZ=Asia/Shanghai
+USER 10001:10001
+VOLUME ["/data/jobs"]
+EXPOSE 8790 2375
+ENTRYPOINT ["/usr/local/bin/strix-runner"]
+CMD []

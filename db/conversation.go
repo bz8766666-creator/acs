@@ -50,7 +50,7 @@ GROUP BY c.id`)
 }
 
 // Conversation is one ChatGPT-style chat thread bound to an agent key. It lives
-// independent of the pentest exploration graph — see schema.sql §I.
+// independent of the pentest exploration graph — see the conversations table in db/migrations/0001_baseline.sql.
 type Conversation struct {
 	ID             int64      `json:"id"`
 	AgentKey       string     `json:"agent_key"`

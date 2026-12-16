@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/secretbox"
 )
 
 // 本文件是投递任务的领取与状态流转。
@@ -98,6 +100,11 @@ func scanNotificationDelivery(sc interface{ Scan(...any) error }) (*Notification
 	dl.EventKind = eventKind
 	dl.ChannelName = channel.Name
 	dl.ChannelKind = channel.Kind
+	decryptedConfig, err := secretbox.DecryptJSON(channel.Config)
+	if err != nil {
+		return nil, err
+	}
+	channel.Config = decryptedConfig
 	channel.Enabled = &chEnabled
 	dl.Channel = &channel
 	return &dl, nil

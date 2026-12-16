@@ -3,12 +3,14 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+
+	"github.com/Autumn-27/artex/internal/secretbox"
 )
 
 // Tool is one row of the built-in tool catalog. key + handler live in code; this
 // row carries only the page-editable surface: description, parameter schema
 // (structure read-only, per-param description/default editable), agent binding,
-// and the on/off switch. See schema.sql §H and agent/toolcatalog.go.
+// and the on/off switch. See the tools table in db/migrations/0001_baseline.sql and agent/toolcatalog.go.
 type Tool struct {
 	Key         string          `json:"key"`
 	System      bool            `json:"system"`
@@ -110,6 +112,11 @@ func scanTool(rows interface{ Scan(...any) error }) (*Tool, error) {
 	if err := rows.Scan(&t.Key, &t.System, &t.Description, &t.Schema, &agents, &t.Enabled, &t.Kind, &t.Exec, &t.Deferred); err != nil {
 		return nil, err
 	}
+	decryptedExec, err := secretbox.DecryptJSON(t.Exec)
+	if err != nil {
+		return nil, err
+	}
+	t.Exec = decryptedExec
 	if len(agents) > 0 {
 		_ = json.Unmarshal(agents, &t.Agents)
 	}
@@ -158,11 +165,15 @@ func (d *DB) CreateCustomTool(t *Tool) error {
 	if len(exec) == 0 {
 		exec = json.RawMessage("{}")
 	}
+	exec, err := secretbox.EncryptJSON(exec)
+	if err != nil {
+		return err
+	}
 	agents, _ := json.Marshal(t.Agents)
 	if len(agents) == 0 {
 		agents = json.RawMessage("[]")
 	}
-	_, err := d.Exec(`
+	_, err = d.Exec(`
 INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec, deferred)
 VALUES ($1, false, $2, $3, $4, $5, $6, $7, $8)`,
 		t.Key, t.Description, schema, agents, t.Enabled, t.Kind, exec, t.Deferred)
@@ -180,11 +191,15 @@ func (d *DB) UpdateCustomTool(t *Tool) error {
 	if len(exec) == 0 {
 		exec = json.RawMessage("{}")
 	}
+	exec, err := secretbox.EncryptJSON(exec)
+	if err != nil {
+		return err
+	}
 	agents, _ := json.Marshal(t.Agents)
 	if len(agents) == 0 {
 		agents = json.RawMessage("[]")
 	}
-	_, err := d.Exec(`
+	_, err = d.Exec(`
 UPDATE tools SET description=$2, schema=$3, agents=$4, enabled=$5, kind=$6, exec=$7, deferred=$8
 WHERE key=$1 AND system=false`,
 		t.Key, t.Description, schema, agents, t.Enabled, t.Kind, exec, t.Deferred)

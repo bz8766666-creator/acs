@@ -15,7 +15,7 @@ func TestUpdateSettingsHTTPPersistence(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	old, existed, err := m.pg.GetSetting(updateSettingsKey)
 	if err != nil {
 		t.Fatal(err)
@@ -30,8 +30,9 @@ func TestUpdateSettingsHTTPPersistence(t *testing.T) {
 	m.pg.Exec("DELETE FROM settings WHERE key=$1", updateSettingsKey)
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s := New(ctx, m, dir, dir, dir)
+	defer s.Close()
+	defer cancel()
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)

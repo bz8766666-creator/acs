@@ -40,6 +40,7 @@ import type {
   AgentDetail,
   AgentTrigger,
   MCPServer,
+  MCPTool,
   PromptVar,
   PromptVersion,
   Settings,
@@ -70,6 +71,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
   const [prompt, setPrompt] = React.useState("");
   const [mcpVisible, setMcpVisible] = React.useState<number[]>([]);
+  const [mcpToolRules, setMcpToolRules] = React.useState<Record<string, Record<string, boolean>>>({});
+  const [mcpToolCache, setMcpToolCache] = React.useState<Record<string, MCPTool[]>>({});
   const [skillVisible, setSkillVisible] = React.useState<string[]>([]);
   const [preview, setPreview] = React.useState("");
   const [maxTurns, setMaxTurns] = React.useState("0");
@@ -79,6 +82,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [llmProfiles, setLlmProfiles] = React.useState<NonNullable<AgentDetail["llm_profiles"]>>([]);
   const [webSearch, setWebSearch] = React.useState(false);
   const [interactiveShell, setInteractiveShell] = React.useState(false);
+  const [runtime, setRuntime] = React.useState("native");
+  const [toolPolicyText, setToolPolicyText] = React.useState("{}");
   const [wrapup, setWrapup] = React.useState("");
   const [wrapupDefault, setWrapupDefault] = React.useState("");
   const [wrapupTurns, setWrapupTurns] = React.useState("0");
@@ -94,7 +99,18 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   React.useEffect(() => {
     api
       .mcpServers()
-      .then(setMcp)
+      .then((servers) => {
+        setMcp(servers);
+        void Promise.all(
+          servers.map(async (m) => {
+            try {
+              return [String(m.id), await api.mcpTools(m.id)] as const;
+            } catch {
+              return [String(m.id), []] as const;
+            }
+          }),
+        ).then((entries) => setMcpToolCache(Object.fromEntries(entries)));
+      })
       .catch(() => {});
     api
       .skills()
@@ -122,6 +138,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         setVariables(d.variables ?? []);
         setVersions(d.versions ?? []);
         setMcpVisible(d.visibility?.mcp ?? []);
+        setMcpToolRules(d.visibility?.mcp_tools ?? {});
         setSkillVisible(d.visibility?.skill ?? []);
         setMaxTurns(String(d.agent?.max_turns ?? 0));
         setRunSecs(String(d.agent?.run_seconds ?? 600));
@@ -129,6 +146,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         setLlmProfiles(d.llm_profiles ?? []);
         setWebSearch(!!d.agent?.web_search);
         setInteractiveShell(!!d.agent?.interactive_shell);
+        setRuntime(d.agent?.runtime ?? "native");
+        setToolPolicyText(JSON.stringify(d.agent?.tool_policy ?? {}, null, 2));
         setWrapup(d.wrapup_prompt ?? "");
         setWrapupDefault(d.wrapup_default ?? "");
         setWrapupTurns(String(d.wrapup_max_turns ?? 0));
@@ -212,6 +231,13 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     }
   }
   async function saveConfig() {
+    let toolPolicy: { allow?: string[]; deny?: string[] };
+    try {
+      toolPolicy = JSON.parse(toolPolicyText.trim() || "{}");
+    } catch {
+      toast.error("tool_policy 不是合法 JSON");
+      return;
+    }
     try {
       // 只提交本 agent 实际展示的字段，避免把未显示项(如 goals 的 max_turns)覆盖成默认。
       const patch: Parameters<typeof api.saveAgentConfig>[1] = {
@@ -223,6 +249,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       }
       if (showWebSearch) patch.web_search = webSearch;
       if (showInteractiveShell) patch.interactive_shell = interactiveShell;
+      patch.runtime = runtime;
+      patch.tool_policy = toolPolicy;
       await api.saveAgentConfig(agentKey, patch);
       toast.success(ui("screen.6ffe197cf62b31"));
       reload();
@@ -232,28 +260,60 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   }
   // applyVis optimistically updates, persists, and toasts success/failure. On
   // failure it reverts to the prior selection so the UI never lies about state.
-  async function applyVis(nextMcp: number[], nextSkill: string[], okMsg: string) {
+  async function applyVis(
+    nextMcp: number[],
+    nextSkill: string[],
+    okMsg: string,
+    nextToolRules: Record<string, Record<string, boolean>> = mcpToolRules,
+  ) {
     const prevMcp = mcpVisible;
     const prevSkill = skillVisible;
+    const prevRules = mcpToolRules;
     setMcpVisible(nextMcp);
     setSkillVisible(nextSkill);
+    setMcpToolRules(nextToolRules);
     try {
-      await api.setAgentVisibility(agentKey, nextMcp, nextSkill);
+      await api.setAgentVisibility(agentKey, nextMcp, nextSkill, nextToolRules);
       toast.success(okMsg);
       onSaved?.(); // refresh the list so the card's MCP/Skill counts stay in sync
     } catch (e) {
       setMcpVisible(prevMcp);
       setSkillVisible(prevSkill);
+      setMcpToolRules(prevRules);
       toast.error(ui("screen.6ade7baf8737c0") + (e as Error).message);
     }
   }
   function toggleMcp(id: number) {
     const on = mcpVisible.includes(id);
     const name = mcp.find((m) => m.id === id)?.name ?? String(id);
+    const nextRules = { ...mcpToolRules };
+    delete nextRules[String(id)];
     applyVis(
       on ? mcpVisible.filter((x) => x !== id) : [...mcpVisible, id],
       skillVisible,
       ui("screen.7565ef56c2f69d", { v0: on ? ui("screen.a37778f17c5f3e") : ui("screen.8a4ef3e48e4e8a"), v1: name }),
+      nextRules,
+    );
+  }
+  function mcpToolAllowed(serverId: number, toolName: string): boolean {
+    const rules = mcpToolRules[String(serverId)];
+    if (rules && Object.prototype.hasOwnProperty.call(rules, toolName)) {
+      return rules[toolName];
+    }
+    return mcpVisible.includes(serverId);
+  }
+  function toggleMcpTool(serverId: number, toolName: string) {
+    const serverKey = String(serverId);
+    const current = mcpToolAllowed(serverId, toolName);
+    const nextRules = {
+      ...mcpToolRules,
+      [serverKey]: { ...(mcpToolRules[serverKey] ?? {}), [toolName]: !current },
+    };
+    applyVis(
+      mcpVisible,
+      skillVisible,
+      `${current ? "隐藏" : "显示"} MCP 工具 ${toolName}`,
+      nextRules,
     );
   }
   function toggleSkill(name: string) {
@@ -262,6 +322,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       mcpVisible,
       on ? skillVisible.filter((x) => x !== name) : [...skillVisible, name],
       ui("screen.cc0c3bb9161a01", { v0: on ? ui("screen.a37778f17c5f3e") : ui("screen.8a4ef3e48e4e8a"), v1: name }),
+      mcpToolRules,
     );
   }
   async function toggleTool(t: Tool) {
@@ -357,6 +418,34 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   </div>
                 </div>
               )}
+              <div className="grid gap-3 border-t pt-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="agent-runtime" className="text-xs">
+                    Runtime
+                  </Label>
+                  <Select value={runtime} onValueChange={setRuntime}>
+                    <SelectTrigger id="agent-runtime" className="h-8 w-72">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="native">{ui("screen.add2d16015855f6c")}</SelectItem>
+                      <SelectItem value="claudecode">{ui("screen.f4833e2e3d1a4a7e")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="agent-tool-policy" className="text-xs">
+                    {ui("screen.c56797292e95c86c")}
+                  </Label>
+                  <Textarea
+                    id="agent-tool-policy"
+                    className="min-h-20 font-mono text-xs"
+                    value={toolPolicyText}
+                    onChange={(e) => setToolPolicyText(e.target.value)}
+                    placeholder='{"deny":["Bash"]}'
+                  />
+                </div>
+              </div>
               <div className="flex flex-wrap items-end gap-3">
                 {showConfig && (
                   <>
@@ -757,13 +846,31 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <p className="text-muted-foreground mb-3 text-xs">{ui("screen.7864345492d30e")}</p>
         <div className="grid gap-2">
-          {mcp.map((m) => (
-            <label key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
-              <Checkbox checked={mcpVisible.includes(m.id)} onCheckedChange={() => toggleMcp(m.id)} />
-              {m.name}
-              <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
-            </label>
-          ))}
+          {mcp.map((m) => {
+            const tools = mcpToolCache[String(m.id)] ?? [];
+            return (
+              <div key={m.id} className="rounded-md border p-2 text-sm">
+                <label className="flex items-center gap-2">
+                  <Checkbox checked={mcpVisible.includes(m.id)} onCheckedChange={() => toggleMcp(m.id)} />
+                  {m.name}
+                  <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
+                </label>
+                {mcpVisible.includes(m.id) && tools.length > 0 && (
+                  <div className="mt-2 ml-6 grid gap-1 border-l pl-3">
+                    {tools.map((t) => (
+                      <label key={t.name} className="flex items-center gap-2 text-xs">
+                        <Checkbox
+                          checked={mcpToolAllowed(m.id, t.name)}
+                          onCheckedChange={() => toggleMcpTool(m.id, t.name)}
+                        />
+                        <span className="font-mono">{t.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
           {mcp.length === 0 && <span className="text-muted-foreground text-xs">{ui("screen.557da918b0c6c2")}</span>}
         </div>
       </TabsContent>

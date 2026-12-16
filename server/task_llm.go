@@ -110,10 +110,13 @@ type taskLLMStreamHooks struct {
 // 返回的 profile id 只有走任务链时才非零 —— streamTaskLLM 以此判断额度错误是否
 // 应该推进任务的故障转移状态（绑定/全局路径不改任务链状态，沿用既有语义）。
 func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
+	return r.currentWithIntent(0)
+}
+
+func (r *taskLLMRuntime) currentWithIntent(intentID int64) (taskLLMSelection, error) {
 	if r.pinProfileID != nil {
 		// Pinned worker runtimes are exclusive: resolve their profile before
-		// touching bindings or the task failover state. A missing or invalid
-		// profile is an error, never an invitation to use another model.
+		// touching bindings, routing policy, or the task failover state.
 		prov, cfg, ok := r.s.providerForProfile(*r.pinProfileID)
 		if !ok {
 			return taskLLMSelection{}, fmt.Errorf("LLM profile #%d is missing or invalid", *r.pinProfileID)
@@ -136,6 +139,20 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
 	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+		sel.provider, sel.retry = prov, cfg.Retry
+		return sel, nil
+	}
+	// A task-level routing policy selects a tier (low->high) independent of the
+	// quota failover chain. It is only consulted after explicit agent binding and
+	// never for pinned workers, so operator-explicit configuration wins.
+	if pt.RoutingPolicyID != nil {
+		prov, cfg, ok, err := r.routingSelectionProvider(t, pt, intentID)
+		if err != nil {
+			return sel, err
+		}
+		if !ok {
+			return sel, fmt.Errorf("LLM routing policy #%d has no usable profile", *pt.RoutingPolicyID)
+		}
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
 	}
@@ -180,6 +197,17 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg, true
 	}
+	if pt.RoutingPolicyID != nil {
+		t, _ := r.s.m.Task(r.taskID)
+		policy, tier, _, _, _, err := r.s.currentRoutingSelection(taskNum, 0, r.agentKey, *pt.RoutingPolicyID, t)
+		if err != nil {
+			return agent.Config{}, false
+		}
+		if _, cfg, _, err := r.s.routingProvider(policy, tier); err == nil {
+			return cfg, true
+		}
+		return agent.Config{}, false
+	}
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
 		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
 			return cfg, true
@@ -216,6 +244,23 @@ func parseTaskID(id string) (int64, error) {
 // streamHooks builds the failover/exhaustion callbacks shared by Stream and
 // Complete: how to read the current profile selection, how to mark it quota
 // exhausted, and how to emit a failover transition.
+func (r *taskLLMRuntime) streamHooksFor(ctx context.Context) taskLLMStreamHooks {
+	hooks := r.streamHooks()
+	intentID := int64(0)
+	if ri := agent.RunInfoFrom(ctx); ri.IntentID > 0 {
+		intentID = ri.IntentID
+	}
+	hooks.current = func() (taskLLMSelection, error) {
+		sel, err := r.currentWithIntent(intentID)
+		if err != nil {
+			return sel, err
+		}
+		sel.provider = r.budgetProvider(sel.provider, intentID)
+		return sel, nil
+	}
+	return hooks
+}
+
 func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 	return taskLLMStreamHooks{
 		current: r.current,
@@ -237,8 +282,24 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 }
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	ctx = r.usageContext(ctx)
+	return streamTaskLLM(ctx, r.taskID, req, r.streamHooksFor(ctx))
+}
+
+// usageContext stamps every LLM call with the task/agent/run/intent/engine
+// dimensions used by the cost ledger. Callers already attached the prompt
+// context; this bridges it into llmrec's lightweight context keys.
+func (r *taskLLMRuntime) usageContext(ctx context.Context) context.Context {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
-	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	ctx = llmrec.WithAgentKey(ctx, r.agentKey)
+	ctx = llmrec.WithEngine(ctx, "native")
+	if tc := agent.TaskPromptContextFrom(ctx); tc.RunID != "" {
+		ctx = llmrec.WithRunID(ctx, tc.RunID)
+	}
+	if ri := agent.RunInfoFrom(ctx); ri.IntentID > 0 {
+		ctx = llmrec.WithIntentID(ctx, ri.IntentID)
+	}
+	return ctx
 }
 
 // Complete is the non-streaming counterpart of Stream. A non-streaming call is
@@ -247,8 +308,8 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // duplicated model output or tool execution (the "committed" bookkeeping the
 // streaming path needs is unnecessary here).
 func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	ctx = llmrec.WithTaskID(ctx, r.taskID)
-	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	ctx = r.usageContext(ctx)
+	return completeTaskLLM(ctx, r.taskID, req, r.streamHooksFor(ctx))
 }
 
 func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.Message, string, llm.Usage, error) {
@@ -449,7 +510,7 @@ func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isQuotaExhaustedError(err) {
+	if isBudgetExceededError(err) || isQuotaExhaustedError(err) {
 		return false
 	}
 	s := strings.ToLower(err.Error())
@@ -607,6 +668,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetProxyProvider(s.m.ProxyAddr)
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // 操作约束注入 planner(可配置,默认开)
+	pl.SetGuard(t.Guard)
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
 	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent
 	// 同模型,随任务 LLM 链解析),压缩用 Complete 一次性生成 body。
@@ -621,6 +683,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetProxyProvider(s.m.ProxyAddr)
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
+	main.SetGuard(t.Guard)
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main, pinnedWorkers: map[int64]*agent.Worker{},

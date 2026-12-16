@@ -5,15 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
-	"time"
 	"os"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"sync/atomic"
@@ -351,7 +351,7 @@ func TestProxyScheduleAndTaskMentionWithPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open pg: %v", err)
 	}
-	defer pg.Close()
+	t.Cleanup(func() { _ = pg.Close() })
 
 	m := &Manager{
 		pg:    pg,
@@ -375,6 +375,7 @@ func TestProxyScheduleAndTaskMentionWithPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
 	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
 
 	// 1. Create schedule with custom authenticated proxy URL -> applied to bound task & masked in response.
@@ -393,6 +394,7 @@ func TestProxyScheduleAndTaskMentionWithPostgres(t *testing.T) {
 		t.Fatalf("decode schedule: %v", err)
 	}
 	schedID := int64(schedResp["id"].(float64))
+	t.Cleanup(func() { _ = m.pg.DeleteTaskSchedule(schedID) })
 
 	view, _ := s.containerProxyRouteView("task", task.ID)
 	if view.Mode != "proxy" || !strings.Contains(view.EffectiveProxy, "127.0.0.1:19802") {

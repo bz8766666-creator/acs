@@ -150,6 +150,11 @@ func fetchSums(ctx context.Context, c *http.Client, rel *Release) (map[string]st
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s: %w", sumsAsset, err)
 	}
+	if SignedUpdates() {
+		if err := fetchSumsSignature(ctx, c, rel, raw); err != nil {
+			return nil, err
+		}
+	}
 	out := parseSums(string(raw))
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%s 内容为空或格式无法识别", sumsAsset)

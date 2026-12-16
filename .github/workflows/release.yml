@@ -28,6 +28,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           ARTEX_DOCKER_IMAGE: ${{ vars.ARTEX_DOCKER_IMAGE }}
+          ARTEX_RELEASE_SIGNING_KEY: ${{ secrets.ARTEX_RELEASE_SIGNING_KEY }}
+          ARTEX_UPDATE_SIGNING_PUBLIC_KEY: ${{ vars.ARTEX_UPDATE_SIGNING_PUBLIC_KEY }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "正式版本必须是 v主版本.次版本.修订号，例如 v0.3.15" >&2
@@ -37,10 +39,30 @@ jobs:
             echo "请先配置 Actions 变量 ARTEX_DOCKER_IMAGE，格式为 Docker Hub 用户名/镜像名" >&2
             exit 1
           fi
+          if [[ -z "$ARTEX_RELEASE_SIGNING_KEY" ]]; then
+            echo "请配置 Actions secret ARTEX_RELEASE_SIGNING_KEY（base64 Ed25519 私钥）；用 go run ./cmd/release-sign -generate 生成" >&2
+            exit 1
+          fi
+          if [[ -z "$ARTEX_UPDATE_SIGNING_PUBLIC_KEY" ]]; then
+            echo "请配置 Actions variable ARTEX_UPDATE_SIGNING_PUBLIC_KEY（base64 Ed25519 公钥）；用 go run ./cmd/release-sign -generate 生成" >&2
+            exit 1
+          fi
+          pub_len=$(printf '%s' "$ARTEX_UPDATE_SIGNING_PUBLIC_KEY" | base64 -d 2>/dev/null | wc -c | tr -d ' ' || true)
+          if [[ "$pub_len" != "32" ]]; then
+            echo "ARTEX_UPDATE_SIGNING_PUBLIC_KEY 必须是 32 字节 Ed25519 公钥的 base64，当前解码长度=${pub_len}" >&2
+            exit 1
+          fi
+          priv_len=$(printf '%s' "$ARTEX_RELEASE_SIGNING_KEY" | base64 -d 2>/dev/null | wc -c | tr -d ' ' || true)
+          if [[ "$priv_len" != "32" && "$priv_len" != "64" ]]; then
+            echo "ARTEX_RELEASE_SIGNING_KEY 必须是 32/64 字节 Ed25519 私钥的 base64，当前解码长度=${priv_len}" >&2
+            exit 1
+          fi
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ steps.version.outputs.tag }}
+      - name: Verify supply-chain pins
+        run: python3 scripts/verify_supply_chain.py
       - name: Pin release commit
         id: commit
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -50,10 +72,10 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -62,7 +84,7 @@ jobs:
         working-directory: web
       - run: npm run build:static
         working-directory: web
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: web-dist
           path: web/out
@@ -80,14 +102,14 @@ jobs:
           - { goos: darwin, goarch: arm64 }
           - { goos: windows, goarch: amd64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: web-dist
           path: server/webui/dist
@@ -98,6 +120,7 @@ jobs:
           ARTEX_BUILD_VERSION: ${{ needs.prepare.outputs.tag }}
           ARTEX_SKIP_FRONTEND: "1"
           ARTEX_SKIP_NPM_CI: "1"
+          ARTEX_UPDATE_SIGNING_PUBLIC_KEY: ${{ vars.ARTEX_UPDATE_SIGNING_PUBLIC_KEY }}
           # UPX 自解压 ELF 在部分 Linux 内核、虚拟化和安全策略下会崩溃。
           # Release 使用 Go linker 裁剪和 zip 压缩，优先保证可移植性。
           ARTEX_COMPRESS: "0"
@@ -108,16 +131,19 @@ jobs:
       - name: Smoke test Linux amd64 binary
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: dist/artex-linux-amd64/artex -h
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pkg-${{ matrix.goos }}-${{ matrix.goarch }}
           path: "dist/*.zip"
       # Linux 生二进制单独上传，供 docker job 复用（免在镜像里重编前端+Go）
       - if: matrix.goos == 'linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bin-linux-${{ matrix.goarch }}
-          path: dist/artex-linux-${{ matrix.goarch }}/artex
+          path: |
+            dist/artex-linux-${{ matrix.goarch }}/artex
+            dist/artex-linux-${{ matrix.goarch }}/cairn-import
+            dist/artex-linux-${{ matrix.goarch }}/cairn-retire
 
   # ③ 汇总所有 zip → 创建 GitHub Release
   release:
@@ -130,10 +156,14 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: pkg-*
           merge-multiple: true
@@ -147,6 +177,16 @@ jobs:
           done
           sha256sum *.zip > SHA256SUMS
           sha256sum --check SHA256SUMS
+      - name: Sign checksum manifest
+        env:
+          ARTEX_RELEASE_SIGNING_KEY: ${{ secrets.ARTEX_RELEASE_SIGNING_KEY }}
+          ARTEX_RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.ARTEX_UPDATE_SIGNING_PUBLIC_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$ARTEX_RELEASE_SIGNING_KEY" > /tmp/artex-update-signing.key
+          trap 'rm -f /tmp/artex-update-signing.key' EXIT
+          go run ./cmd/release-sign -key-file /tmp/artex-update-signing.key -in dist/SHA256SUMS -out dist/SHA256SUMS.sig
+          test -s dist/SHA256SUMS.sig
       - name: Replace release only when the tag moved to a new commit
         env:
           RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
@@ -187,10 +227,10 @@ jobs:
           - 透明代理网关：\`${DOCKER_IMAGE}-gateway:${RELEASE_TAG}\`（同时提供 \`latest\`）
           - 沙箱执行环境：\`${DOCKER_IMAGE}-sandbox:${RELEASE_TAG}\`（同时提供 \`latest\`）
 
-          程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 \`SHA256SUMS\`。部署、容器沙箱升级与在线更新说明见本仓库 README。
+          程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 \`SHA256SUMS\` 与 Ed25519 签名 \`SHA256SUMS.sig\`。部署、容器沙箱升级与在线更新说明见本仓库 README。
           EOF
           } > /tmp/release-body.md
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ needs.prepare.outputs.commit }}
@@ -199,6 +239,7 @@ jobs:
           files: |
             dist/*.zip
             dist/SHA256SUMS
+            dist/SHA256SUMS.sig
           generate_release_notes: true
           body_path: /tmp/release-body.md
       - name: Publish complete release
@@ -238,20 +279,20 @@ jobs:
           --health-cmd "pg_isready -U artex -d artex"
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - uses: actions/checkout@v4 # 取 Dockerfile 与 skills/
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 — 取 Dockerfile 与 skills/
         with:
           ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: bin-linux-${{ matrix.arch }}
           path: dist/${{ matrix.arch }}
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build image for native smoke test
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -280,8 +321,18 @@ jobs:
           jq -e --arg version "${RELEASE_TAG#v}" '.version == $version' /tmp/artex-version.json
           curl --fail http://127.0.0.1:8787/ > /tmp/artex-index.html
           grep -qi '<!doctype html' /tmp/artex-index.html
+      - name: Scan control-plane image for critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: artex:smoke
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
       - name: Push tested control-plane architecture image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: Dockerfile
@@ -295,7 +346,7 @@ jobs:
             org.opencontainers.image.licenses=AGPL-3.0
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
       - name: Build and push transparent gateway architecture image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: Dockerfile.gateway
@@ -309,8 +360,18 @@ jobs:
             org.opencontainers.image.licenses=AGPL-3.0
           cache-from: type=gha,scope=docker-gateway-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-gateway-${{ matrix.arch }}
+      - name: Scan transparent gateway image for critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ vars.ARTEX_DOCKER_IMAGE }}-gateway:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
       - name: Build and push sandbox worker architecture image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: Dockerfile.sandbox
@@ -325,13 +386,24 @@ jobs:
           cache-from: type=gha,scope=docker-sandbox-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-sandbox-${{ matrix.arch }}
 
+      - name: Scan sandbox worker image for critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ vars.ARTEX_DOCKER_IMAGE }}-sandbox:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
   # ⑤ 只有两种架构都通过启动验证，才发布多架构镜像（控制面 + 透明网关 + 沙箱执行环境）。
   docker-publish:
     needs: [prepare, docker]
     runs-on: ubuntu-24.04
     steps:
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}

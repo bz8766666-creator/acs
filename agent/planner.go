@@ -9,11 +9,14 @@ import (
 	"sync"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/agentruntime"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/hook"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -44,6 +47,7 @@ type Planner struct {
 	noaEnabledFn      func() bool   // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn       func() int    // resolver: per-reply output cap (nil/0 = send no cap)
 	compactor         *Compactor    // cold-node compaction (§7); nil = disabled
+	guard             *guard.Guard  // optional task guard (intercept + scope enforcement)
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -58,6 +62,9 @@ func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, 
 }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
+
+// SetGuard installs the task guard used for intercept rules and scope enforcement.
+func (p *Planner) SetGuard(g *guard.Guard) { p.guard = g }
 
 // SetCompactor wires the cold-node compactor (cold-digest §7). Called each
 // planner wake-up to advance the round counter, maintain cold stamps, and
@@ -345,8 +352,9 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 不重复、不硬凑；但目标未达成、又有未覆盖且更深的打法时，该派就派。简洁、聚焦、高效。`
 
-func plannerSystem(goal, dataDir, workDir string) string {
-	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+func plannerSystem(goal, dataDir, workDir string, tcs ...TaskPromptContext) string {
+	tc := firstTaskPromptContext(tcs)
+	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{TaskID: tc.TaskID, TaskGoal: tc.TaskGoal, TaskScope: tc.TaskScope, RunID: tc.RunID, Goal: goal, DataDir: dataDir, Now: nowStr()})
 	return body + artifactSpec(workDir)
 }
 
@@ -359,6 +367,15 @@ func plannerSystem(goal, dataDir, workDir string) string {
 // for time/heartbeat wakes). They are spelled out at the top of the prompt so the
 // planner looks first at the actual change (which intent, its output/finding).
 func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, emit func(db.Activity)) (met bool, reason string, err error) {
+	ctx = intercept.WithTaskContext(ctx, strconv.FormatInt(taskID, 10), "planner", emit)
+	var scopeRows []db.TaskScope
+	if as != nil {
+		scopeRows, _ = as.ListTaskScope(taskID)
+	}
+	ctx = EnsureTaskPromptContext(ctx, taskID, goal, scopeRows)
+	if err := ensureRuntime("planner"); err != nil {
+		return false, "", err
+	}
 	// cold-digest §2.3/§7: advance this task's planner-round counter, maintain the
 	// cold_since_round stamps, and (if a threshold is hit) kick off background
 	// compaction. Synchronous part is cheap (a few queries); the LLM compaction
@@ -400,7 +417,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		base = wrapLocalFileTools(base, taskDir, "")
 	}
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: taskDir, TmpDir: tmpDir})
+	ctx = WithRunInfo(ctx, RunInfo{AgentKey: "planner", TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: taskDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)
 	defer cleanup()
 	// 关键态势（刚完成的意图 + 预取的完整图）改放【本轮 user 输入】(见下方 input)，system
@@ -414,7 +431,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if tc.Final {
 		situational += "\n\n【任务终局收尾（本轮特殊指令，覆盖上面的常规规划流程）】：" + resolveTaskTimeoutWrapup("planner")
 	}
-	sysBody := plannerSystem(goal, displayDataDir, displayWorkDir)
+	ptc := TaskPromptContextFrom(ctx)
+	sysBody := plannerSystem(goal, displayDataDir, displayWorkDir, ptc)
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
 	}
@@ -456,6 +474,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
+		Hooks:           hooksOrNil(p.guard),
 		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
 		WebFetchProxy:   webFetchProxy,
 		WebFetchCACert:  p.proxyCACert,
@@ -466,8 +485,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		BraveSearchAPIKey:  p.webSearch.BraveKey,
 		TavilySearchAPIKey: p.webSearch.TavilyKey,
 		WebSearchProxy:     p.webSearch.Proxy,
-		BashEnv:            bashEnv, // Bash 子命令默认走代理+信任 CA+任务隔离临时目录
-		WorkingDir:         taskDir,                                // 本任务工作目录 <workDir>/tasks/<taskID>
+		BashEnv:            bashEnv,    // Bash 子命令默认走代理+信任 CA+任务隔离临时目录
+		WorkingDir:         taskDir,    // 本任务工作目录 <workDir>/tasks/<taskID>
 		MaxTurns:           p.maxTurns, // 0 = unlimited (configurable in agent management)
 		MaxDuration:        maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余
 		Compaction:         compactionConfig(p.compactionWindow()),
@@ -504,12 +523,24 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		renderPlannerTodos(opts.Todos.List())
 	// MaxDuration 现在会在墙钟到点打断在跑工具并就地进收尾(在活 ctx 上),单轮卡死不再
 	// 绕过收尾,无需外部硬 ctx 兜底。ctx 只承载 pause / kill / shutdown。
-	_, _, err = captureRun(ctx, opts, input,
-		func(r db.Activity) {
-			if emit != nil {
-				r.Worker = "planner" // planner activity has no intent_id (it generates them)
-				emit(r)
-			}
-		})
+	_, err = runWithRuntime(ctx, "planner", agentruntime.RunRequest{
+		TaskID: taskID, SessionID: opts.SessionID, Prompt: input, WorkDir: taskDir,
+	}, func(ctx context.Context) (string, string, error) {
+		_, reason, err := captureRun(ctx, opts, input,
+			func(r db.Activity) {
+				if emit != nil {
+					r.Worker = "planner" // planner activity has no intent_id (it generates them)
+					emit(r)
+				}
+			})
+		return "", string(reason), err
+	})
 	return tsx.GoalMet, tsx.Reason, err
+}
+
+func hooksOrNil(g *guard.Guard) *hook.Registry {
+	if g == nil {
+		return nil
+	}
+	return g.Hooks()
 }

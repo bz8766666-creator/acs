@@ -400,7 +400,7 @@ func TestTaskFilesIntentMetadata(t *testing.T) {
 	if err != nil {
 		t.Skipf("isolated PostgreSQL required: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	task, err := m.CreateTask("task files metadata", "", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)

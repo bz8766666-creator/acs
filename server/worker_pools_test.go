@@ -84,7 +84,7 @@ func TestWorkerPoolSettingsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	pID, err := m.pg.SaveProfile(&db.LLMProfile{Name: "pool-test", Format: "openai", Model: "pool-test", APIKey: "pool-test-key"})
 	if err != nil {
 		t.Fatal(err)
@@ -122,8 +122,9 @@ func TestWorkerPoolSettingsRoundTrip(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	defer s.Close()
+	defer cancel()
 	if _, err := m.pg.Exec("DELETE FROM settings WHERE key=$1", settingWorkerPools); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func TestPinnedRuntimeMissingProfileDoesNotFallback(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	task, err := m.CreateTask("pinned runtime test", "test", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +225,7 @@ func TestPinnedRuntimeQuotaDoesNotAdvanceTaskFailover(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	task, err := m.CreateTask("pinned quota", "test", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -269,7 +270,7 @@ func TestPinnedWorkerLoopDoesNotConsultTaskRouterAndReportsFailureOnce(t *testin
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	task, err := m.CreateTask("pinned worker loop", "test", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -321,7 +322,7 @@ func TestPinnedWorkerAvailabilityRecoveryUsesSystemSession(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	task, err := m.CreateTask("pinned availability", "test", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -357,7 +358,7 @@ func TestDetachedIntentPinnedOwnerUsesPinnedResolver(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	task, err := m.CreateTask("detached pinned owner", "test", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -405,7 +406,7 @@ func TestWorkerSettingsDirectSettersNotifyAfterPersistence(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	oldPools, poolsSet, _ := m.pg.GetSetting(settingWorkerPools)
 	oldWorkers, workersSet, _ := m.pg.GetSetting(settingWorkers)
 	defer func() {

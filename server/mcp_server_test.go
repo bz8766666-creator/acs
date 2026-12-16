@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/mcphttp"
+	actool "github.com/Autumn-27/norma/tool"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -24,6 +25,8 @@ type mcpMemoryStore struct {
 	access  string // JSON stored under db.SettingMCPServerAccess
 	touched []int64
 	audit   []db.MCPAuditEntry
+	runs    map[int64]db.IntegrationRun
+	nextRun int64
 }
 
 func (m *mcpMemoryStore) GetBool(key string, def bool) bool {
@@ -56,6 +59,53 @@ func (m *mcpMemoryStore) InsertMCPAudit(e db.MCPAuditEntry) error {
 	defer m.mu.Unlock()
 	m.audit = append(m.audit, e)
 	return nil
+}
+
+func (m *mcpMemoryStore) CreateIntegrationRun(r db.IntegrationRun) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runs == nil {
+		m.runs = map[int64]db.IntegrationRun{}
+	}
+	m.nextRun++
+	r.ID = m.nextRun
+	m.runs[r.ID] = r
+	return r.ID, nil
+}
+
+func (m *mcpMemoryStore) UpdateIntegrationRun(id int64, state, result string, isError bool, errMsg string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.runs[id]
+	if !ok {
+		return nil
+	}
+	r.State, r.Result, r.ResultIsError, r.Error = state, result, isError, errMsg
+	m.runs[id] = r
+	return nil
+}
+
+func (m *mcpMemoryStore) GetIntegrationRun(id int64) (*db.IntegrationRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.runs[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := r
+	return &cp, nil
+}
+
+func (m *mcpMemoryStore) ListIntegrationRuns(tokenID int64, limit int) ([]db.IntegrationRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []db.IntegrationRun{}
+	for _, r := range m.runs {
+		if r.TokenID == tokenID {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 func (m *mcpMemoryStore) add(id int64, plaintext string, scopes ...string) *db.APIToken {
@@ -388,23 +438,29 @@ func TestMCPServerToolsFollowTokenScopes(t *testing.T) {
 		return out
 	}
 	read := names(mcpTestReadToken)
-	for _, name := range []string{"list_tasks", "get_task", "get_task_graph", "list_task_findings", "list_companies", "list_task_categories", "list_llm_profiles"} {
+	for _, name := range []string{"list_tasks", "get_task", "get_task_graph", "list_task_findings", "list_companies", "list_task_categories", "list_llm_profiles", "list_task_assets", "get_receipt", "watch_receipt", "list_receipts", "list_skills", "load_skill", "probe", "strix_status", "strix_pull", "strix_runs", "list_facts"} {
 		if readOnly, ok := read[name]; !ok || !readOnly {
 			t.Errorf("read token: %s listed=%v readOnly=%v", name, ok, readOnly)
 		}
 	}
-	for _, name := range []string{"spawn_task", "pause_task", "resume_task", "add_task_hint"} {
+	for _, name := range []string{"spawn_task", "pause_task", "resume_task", "add_task_hint", "add_task_intent", "set_task_goals", "steer_task", "strix_scan", "strix_cancel"} {
 		if _, ok := read[name]; ok {
 			t.Errorf("read token must not list %s", name)
 		}
 	}
 	full := names(mcpTestFullToken)
-	if len(full) != 11 || full["spawn_task"] || full["pause_task"] {
+	if len(full) != 30 || full["spawn_task"] || full["pause_task"] {
 		t.Fatalf("full token tools=%v", full)
 	}
-	// Nothing that edits tools, skills, MCP servers, files or settings is exposed.
+	for _, name := range []string{"add_task_intent", "set_task_goals", "steer_task", "list_skills", "strix_scan", "strix_cancel"} {
+		if _, ok := full[name]; !ok {
+			t.Fatalf("full token missing %s: %v", name, full)
+		}
+	}
+	// Nothing that edits tools, MCP servers, files or settings is exposed. Skills
+	// are intentionally exposed as list_skills/load_skill for run-token clients.
 	for name := range full {
-		for _, banned := range []string{"custom", "skill", "mcp", "workspace", "_file", "setting", "report", "create_", "update_", "delete_"} {
+		for _, banned := range []string{"custom", "mcp", "workspace", "_file", "setting", "report", "create_", "update_", "delete_"} {
 			if strings.Contains(name, banned) {
 				t.Errorf("tool %s must not be exposed", name)
 			}
@@ -444,6 +500,16 @@ func TestNormalizeAPITokenInput(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	for name, in := range map[string]db.APITokenInput{
+		"unknown kind": {Name: "x", Scopes: []string{db.APIScopeRead}, Kind: "weird"},
+		"run no agent": {Name: "x", Scopes: []string{db.APIScopeRead}, Kind: db.APITokenKindAgentRun, TaskID: 7},
+		"run no task":  {Name: "x", Scopes: []string{db.APIScopeRead}, Kind: db.APITokenKindAgentRun, AgentKey: "worker"},
+		"run create":   {Name: "x", Scopes: []string{db.APIScopeTaskCreate}, Kind: db.APITokenKindAgentRun, AgentKey: "worker", TaskID: 7},
+	} {
+		if _, err := db.NormalizeAPITokenInput(in); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
 	got, err := db.NormalizeAPITokenInput(db.APITokenInput{
 		Name: "  my   bot ", Scopes: []string{db.APIScopeTaskCreate, db.APIScopeRead, db.APIScopeRead}, CompanyIDs: []int64{7, 3, 7},
 	})
@@ -452,6 +518,72 @@ func TestNormalizeAPITokenInput(t *testing.T) {
 	}
 	if got.Name != "my bot" || strings.Join(got.Scopes, ",") != "read,task:create" || len(got.CompanyIDs) != 2 || got.CompanyIDs[0] != 3 {
 		t.Fatalf("normalized=%+v", got)
+	}
+}
+
+func TestMCPTokenTaskBinding(t *testing.T) {
+	task7 := &Task{ID: "7"}
+	task8 := &Task{ID: "8"}
+	runTok := &db.APIToken{Kind: db.APITokenKindAgentRun, AgentKey: "worker", TaskID: 7}
+	if !mcpTaskVisible(runTok, task7) {
+		t.Fatal("run token must see its own task")
+	}
+	if mcpTaskVisible(runTok, task8) {
+		t.Fatal("run token must not see another task")
+	}
+	if runTok.AllowsTask(8) || !runTok.AllowsTask(7) {
+		t.Fatal("AllowsTask did not enforce task binding")
+	}
+	if mcpTaskVisible(&db.APIToken{Kind: db.APITokenKindAPI}, task8) != true {
+		t.Fatal("unbound API token should see tasks")
+	}
+}
+
+func TestMCPAsyncReceiptLifecycle(t *testing.T) {
+	s, store := mcpTestServer(t)
+	token := &db.APIToken{ID: 1, Name: "token-1", Scopes: []string{db.APIScopeRead}}
+	tool := mcpTool{Name: "probe", Scope: db.APIScopeRead, Async: true, Run: func(context.Context, *db.APIToken, json.RawMessage) (actool.Result, error) {
+		return actool.Text("done"), nil
+	}}
+	w := httptest.NewRecorder()
+	s.serveMCPAsyncTool(w, store, token, mcpRPCRequest{ID: json.RawMessage("1")}, tool, json.RawMessage("{}"), "127.0.0.1", time.Now())
+	if w.Code != http.StatusOK {
+		t.Fatalf("async response status=%d body=%s", w.Code, w.Body.String())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		store.mu.Lock()
+		r, ok := store.runs[1]
+		store.mu.Unlock()
+		if ok && r.State != "running" {
+			if r.State != "done" || r.Result != "done" {
+				t.Fatalf("receipt=%+v", r)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("receipt did not finish: %+v", r)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestMCPReceiptOwnership(t *testing.T) {
+	s, store := mcpTestServer(t)
+	store.runs = map[int64]db.IntegrationRun{}
+	store.nextRun = 1
+	store.runs[1] = db.IntegrationRun{ID: 1, TokenID: 1, Tool: "probe", State: "done", Result: "ok"}
+	call := func(token string) mcpTestResponse {
+		body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_receipt","arguments":{"receipt_id":1}}}`
+		return decodeMCP(t, mcpPost(s, token, body))
+	}
+	out := call(mcpTestReadToken)
+	if out.Error != nil || out.Result.IsError || !strings.Contains(out.Result.Content[0].Text, `"state":"done"`) {
+		t.Fatalf("owner receipt: %+v", out)
+	}
+	out = call(mcpTestFullToken)
+	if out.Error != nil || !out.Result.IsError {
+		t.Fatalf("foreign token must not read receipt: %+v", out)
 	}
 }
 
@@ -475,7 +607,7 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	defer restoreConcurrencySetting(t, m)()
 	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
 		t.Fatal(err)
@@ -603,7 +735,7 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 	}
 	defer full.Close()
 	tools, err := full.Tools(context.Background())
-	if err != nil || len(tools) != 11 {
+	if err != nil || len(tools) != 30 {
 		t.Fatalf("tools=%d err=%v", len(tools), err)
 	}
 
@@ -781,5 +913,21 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 	}
 	if code := admin(http.MethodDelete, "/api/mcp-server/tokens/"+strconv.FormatInt(fullID, 10), "", nil); code != http.StatusNotFound {
 		t.Fatalf("second delete status=%d", code)
+	}
+}
+
+func TestMCPToolAllowedTaskToken(t *testing.T) {
+	s, _ := mcpTestServer(t)
+	taskToken := &db.APIToken{Scopes: []string{db.APIScopeRead, db.APIScopeTaskCreate, db.APIScopeTaskControl}, TaskID: 7, Kind: db.APITokenKindAPI}
+	if s.mcpToolAllowed(taskToken, mcpTool{Name: "spawn_task", Scope: db.APIScopeTaskCreate}) {
+		t.Fatal("task-scoped token must not be offered spawn_task")
+	}
+	free := &db.APIToken{Scopes: []string{db.APIScopeTaskCreate}}
+	if !s.mcpToolAllowed(free, mcpTool{Name: "spawn_task", Scope: db.APIScopeTaskCreate}) {
+		t.Fatal("unscoped API token should be offered spawn_task")
+	}
+	run := &db.APIToken{Kind: db.APITokenKindAgentRun, Scopes: []string{db.APIScopeRead}}
+	if s.mcpToolAllowed(run, mcpTool{Name: "list_tasks", Scope: db.APIScopeRead}) {
+		t.Fatal("agent_run token without task_id must not see task tools")
 	}
 }

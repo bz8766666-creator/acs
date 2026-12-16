@@ -123,3 +123,45 @@ FROM llm_usage WHERE profile_name=$1`, profile).Scan(&count, &input, &output, &w
 		}
 	}
 }
+
+func TestUsageCostAndAttributionRecorded(t *testing.T) {
+	dsn := os.Getenv("ARTEX_PG_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated ARTEX_PG_DSN")
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Close()
+	profileName := "cost-ledger-" + uuid.NewString()
+	profile := &db.LLMProfile{ID: 987654321, Name: profileName, InputCostPerMTok: 2, OutputCostPerMTok: 10, CachedInputCostPerMTok: 1}
+	recorder := WrapWithProfile(completeProvider{}, pg, "fixture", profile, "", "", func() bool { return false })
+	ctx := WithTaskID(context.Background(), "77")
+	ctx = WithRunID(ctx, "run_cost_test")
+	ctx = WithIntentID(ctx, 88)
+	ctx = WithAgentKey(ctx, "worker")
+	ctx = WithEngine(ctx, "native")
+	if _, _, _, err := recorder.Complete(ctx, llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	var usd, inputPrice, outputPrice, cachedPrice float64
+	var profileID, intentID int64
+	var agentKey, runID, engine, priceSource string
+	err = pg.QueryRow(`SELECT usd,profile_id,agent_key,run_id,intent_id,engine,price_source,input_cost_per_mtok,output_cost_per_mtok,cached_input_cost_per_mtok
+FROM llm_usage WHERE profile_name=$1`, profileName).Scan(&usd, &profileID, &agentKey, &runID, &intentID, &engine, &priceSource, &inputPrice, &outputPrice, &cachedPrice)
+	_, _ = pg.Exec(`DELETE FROM llm_usage WHERE profile_name=$1`, profileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 7 input at $2/1M + 3 output at $10/1M = 0.000044.
+	if diff := usd - 0.000044; diff < -1e-12 || diff > 1e-12 {
+		t.Fatalf("usd=%v", usd)
+	}
+	if profileID != 987654321 || agentKey != "worker" || runID != "run_cost_test" || intentID != 88 || engine != "native" || priceSource != "config" {
+		t.Fatalf("attribution profile=%d agent=%q run=%q intent=%d engine=%q source=%q", profileID, agentKey, runID, intentID, engine, priceSource)
+	}
+	if inputPrice != 2 || outputPrice != 10 || cachedPrice != 1 {
+		t.Fatalf("price snapshot = %v/%v/%v", inputPrice, outputPrice, cachedPrice)
+	}
+}

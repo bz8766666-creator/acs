@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
-	"path/filepath"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic"
-	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -23,171 +20,18 @@ import (
 // hostTools, if set, returns runtime host tools (currently the traffic tools when
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
+// wireAgentAugment connects the PG agent_visibility table into the agent runtime
+// through ToolResolver. The resolver owns skill/MCP/host-tool visibility and is
+// shared with the future per-run MCP Gateway.
 func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func() ([]actool.CoreTool, map[string][]string)) {
+	resolver := NewToolResolver(pg, skillDir, defaultWorkDir, hostTools)
 	agent.ToolAugment = func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
-		a, err := pg.GetAgentByKey(agentKey)
-		if err != nil || a == nil {
-			return nil, agent.DeferredInfo{}, nil
+		res, err := resolver.Resolve(ctx, agentKey)
+		if err != nil {
+			log.Printf("[tools] resolve %s: %v", agentKey, err)
+			return nil, agent.DeferredInfo{}, func() {}
 		}
-		var extra []actool.CoreTool
-
-		// --- skills: load visible skills into reg (used for the Skill meta-tool
-		// and to know which MCP servers are skill-gated). ---
-		var reg *skill.Registry
-		if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
-			nameSet := make(map[string]bool, len(names))
-			for _, n := range names {
-				nameSet[n] = true
-			}
-			if allReg, err := skill.LoadDir(skillDir); err == nil && allReg != nil {
-				reg = skill.NewRegistry()
-				for _, s := range allReg.List() {
-					// match by directory name (Base of Dir), not by skill display Name
-					if s.Dir != "" && nameSet[filepath.Base(s.Dir)] {
-						reg.Add(s)
-					}
-				}
-				if len(reg.List()) == 0 {
-					reg = nil
-				}
-			}
-		}
-		// A server named by any visible skill's `mcps:` is skill-gated: its tools
-		// are deferred + locked (not in the global block) until that skill loads.
-		gated := map[string]bool{}
-		if reg != nil {
-			for _, s := range reg.List() {
-				for _, srv := range s.MCPs {
-					gated[srv] = true
-				}
-			}
-		}
-
-		// --- mcp: connect enabled servers that are directly visible to this agent
-		// OR skill-gated (named in a visible skill's mcps field). Directly-visible
-		// and NOT gated → global (unlocked from session start). Skill-gated →
-		// deferred until that skill is invoked (regardless of direct visibility).
-		var closers []io.Closer
-		serverTools := map[string][]string{} // server name → its tool names
-		var allNames, globalNames []string
-		globalSet := map[string]bool{}
-		{
-			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
-			want := idSet(mcpIDs)
-			all, _ := pg.ListMCP()
-			for _, m := range all {
-				if !m.Enabled {
-					continue
-				}
-				directVisible := want[m.ID]
-				skillGated := gated[m.Name]
-				if !directVisible && !skillGated {
-					continue // neither directly visible nor referenced by a visible skill
-				}
-				mcpWorkDir := agent.RunInfoFrom(ctx).WorkDir
-				if mcpWorkDir == "" {
-					mcpWorkDir = defaultWorkDir
-				}
-				cl, err := connectMCP(ctx, m, mcpWorkDir)
-				if err != nil {
-					log.Printf("[mcp] %s 连接失败: %v", m.Name, err)
-					continue
-				}
-				closers = append(closers, cl)
-				ts, err := cl.Tools(ctx)
-				if err != nil {
-					log.Printf("[mcp] %s tools/list 失败: %v", m.Name, err)
-					continue
-				}
-				for _, t := range ts {
-					// Playwright exposes the screenshot capability as a separate tool. Keep
-					// it opt-in so a normal browser MCP session does not unexpectedly send
-					// image payloads to the model or consume extra tokens.
-					if m.Name == browserMCPName && isBrowserScreenshotTool(t.Name()) &&
-						(agentKey != "reporter" || !pg.GetBool(settingBrowserScreenshot, defaultBrowserScreenshot)) {
-						continue
-					}
-					extra = append(extra, t)
-					allNames = append(allNames, t.Name())
-					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
-					if directVisible && !skillGated {
-						// directly visible and not gated → available from session start
-						globalNames = append(globalNames, t.Name())
-						globalSet[t.Name()] = true
-					}
-					// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
-				}
-			}
-		}
-
-		// Shared call-gate: global MCP tools are unlocked from the start; skill-gated
-		// ones are unlocked when their skill loads (or replayed from history — C2).
-		unlock := actool.NewUnlockSet(globalNames...)
-		unlockSkill := func(skillName string) {
-			if reg == nil {
-				return
-			}
-			if s, ok := reg.Get(skillName); ok {
-				for _, srv := range s.MCPs {
-					unlock.Add(serverTools[srv]...)
-				}
-			}
-		}
-
-		// Skill meta-tool: on load, unlock the skill's MCPs and reveal their names
-		// (the ones not already in the global block).
-		if reg != nil {
-			reg.OnInvoke = func(s skill.Skill) string {
-				unlockSkill(s.Name)
-				var reveal []string
-				for _, srv := range s.MCPs {
-					for _, n := range serverTools[srv] {
-						if !globalSet[n] {
-							reveal = append(reveal, n)
-						}
-					}
-				}
-				return actool.RenderDeferredToolsBlock(reveal)
-			}
-			// Attribution for the usage ledger: ToolAugment only gets (ctx, agentKey),
-			// so the run's task/session ids ride in on the ctx (agent.RunInfo). Read it
-			// once here — this closure is rebuilt per run, so the captured value always
-			// belongs to this run.
-			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
-		}
-
-		// host tools (traffic / orchestration / custom) — added to every agent's base;
-		// ToolResolve then keeps them only for agents the tool is bound to. Custom
-		// tools flagged deferred contribute their names to the deferred wiring so
-		// their schema is withheld (SearchExtraTools/ExecuteExtraTool), same as MCP.
-		if hostTools != nil {
-			ht, deferredBinds := hostTools()
-			extra = append(extra, ht...)
-			for name, boundAgents := range deferredBinds {
-				if !contains(boundAgents, a.Key) {
-					continue // only defer names this agent is actually bound to
-				}
-				allNames = append(allNames, name)       // schema withheld from the prompt
-				globalNames = append(globalNames, name) // advertised in the deferred block
-				globalSet[name] = true
-				if unlock != nil {
-					unlock.Add(name) // global deferred → callable from the start
-				}
-			}
-		}
-
-		cleanup := func() {
-			for _, c := range closers {
-				_ = c.Close()
-			}
-		}
-		def := agent.DeferredInfo{
-			Deferred:    allNames,
-			GlobalNames: globalNames,
-			Unlock:      unlock,
-			UnlockSkill: unlockSkill,
-		}
-		return extra, def, cleanup
+		return res.Extra, res.Deferred, res.Cleanup
 	}
 }
 

@@ -196,7 +196,7 @@ ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 
 Under **System Settings → System & Account → Backup & Migration**:
 
-- **Download Backup**: Produces a single `artex-backup-<timestamp>.tar.zst` downloaded directly by the browser. Pause or wait for running/queued tasks to finish before exporting to avoid inconsistent file writes. Includes all PostgreSQL business tables (chunked streaming export within a single snapshot transaction), data directory (task workspaces, sessions, evidence, task archives, MITM CA certificate, traffic blobs, and SQLite index snapshots), and `skills/`. Excludes `server_logs` and `jwt.key`.
+- **Download Backup**: Produces a single `artex-backup-<timestamp>.tar.zst` downloaded directly by the browser. Pause or wait for running/queued tasks to finish before exporting to avoid inconsistent file writes. Includes all PostgreSQL business tables (chunked streaming export within a single snapshot transaction), data directory (task workspaces, sessions, evidence, task archives, MITM CA certificate, traffic blobs, and SQLite index snapshots), and `skills/`. Excludes `server_logs` and the `keys/` directory (`jwt.key` / `secrets.key`); restoring encrypted credentials requires the original `keys/` or master key.
 - **Restore from Backup**: Install and start ARTEX normally on the target machine, sign in, and upload the backup archive. The server unpacks and validates compatibility against the current schema before restarting. On restart—before any subsystem opens data files—the database is replaced inside a single transaction (failures preserve existing data and move the archive to `data/.restore-failed` for inspection) and data directories are replaced item by item; if file replacement fails, the process exits non-zero so the supervisor retries until complete. The card displays the outcome of the last restore.
 - Restoring **overwrites all data on the current instance** and stops running tasks; unfinished tasks from the backup remain paused after restore and must be resumed manually so the new host never fires unexpected requests at targets. Login passwords, Basic Auth, LLM configs, and settings migrate with the database—sign in with the original instance's password afterwards.
 - Existing same-named skills on the destination host keep their local versions (preventing older backups from overwriting newer built-in skills); all other skills are restored from the backup.
@@ -206,7 +206,11 @@ Under **System Settings → System & Account → Backup & Migration**:
 
 ## Upgrading
 
-> Upgrades replace only the program while preserving data: Postgres volume `pgdata`, `./data` (`jwt.key` / SQLite, etc.), and `./skills` stay intact. **No manual database migrations are needed**—`artex` idempotently runs `schema.sql` (`ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`) on every startup. Backing up `./data` and PostgreSQL before upgrading is still recommended.
+> The control plane supports only one instance per PostgreSQL database (a session lock blocks a second `artex` process); do not scale `artex` replicas. HA needs a separate leader-election and task-lease design.
+>
+> Upgrades replace only the program while preserving data: Postgres volume `pgdata`, the ARTEX `keys/` directory, `./data`, and `./skills` stay intact. **No manual database migrations are needed**—`artex` applies pending versioned migrations from `db/migrations/NNNN_*.sql` on startup and records them in `schema_migrations`; use `artex -migrate-dry-run` to inspect pending/applied migrations. Back up PostgreSQL and `keys/` before upgrading.
+>
+> Built-in skills are embedded in the binary and synced into `skill_dir` at startup. Unmodified built-ins follow binary upgrades and rollbacks; user-modified skills are preserved (sync state is recorded in `data/builtin-skills.json`). See the [upgrade/rollback matrix](docs/UPGRADE-MATRIX.md) for the full procedure and checklist.
 
 ### Option 1: One-Click In-App Update (Recommended)
 
@@ -214,7 +218,7 @@ Open **System Settings** (`/system/settings`) and use the **Version and Updates*
 
 Builds from this repository check the latest stable GitHub Release on `RuoJi6/ARTEX`, skipping drafts and pre-releases. Legacy upstream builds point to the original repository, so the first switch requires manually installing a build from this repository; subsequent higher semver releases can be upgraded directly in the UI. Pushing to `main` or pushing a tag without publishing a GitHub Release does not produce an installable update.
 
-Clicking **Update** downloads the platform package → verifies `SHA256SUMS` → smoke-tests the new binary with `-h` → stages `artex.new` → exits so `start.sh` / `start.bat` restarts and swaps the binary. The UI automatically waits for the new version and refreshes.
+Clicking **Update** downloads the platform package → verifies `SHA256SUMS` (and, when the current binary embeds an update public key, the Ed25519 `SHA256SUMS.sig` signature) → smoke-tests the new binary with `-h` → stages `artex.new` → exits so `start.sh` / `start.bat` restarts and swaps the binary. The UI automatically waits for the new version and refreshes.
 
 - **Safe on Failure**: Checksum or smoke-test failures discard the staged file and keep running the current version. If the new binary crashes 3 times in a row on startup, it automatically rolls back to `artex.old` (preserving the failing binary as `artex.failed`).
 - **Rollback**: The previous binary is kept as `artex.old` with a rollback button in the UI. Note that database schema changes are not rolled back.
@@ -234,9 +238,9 @@ git tag v0.3.17
 git push origin v0.3.17
 ```
 
-The workflow pins the tagged commit, exports the frontend with Node.js 22, cross-compiles all five platform binaries with the Go version from `go.mod`, and produces zip archives plus `SHA256SUMS`. AMD64 and ARM64 Docker images are built on native runners and smoke-tested against a temporary PostgreSQL instance before publishing multi-arch version and `latest` tags (`artex`, `artex-gateway`, `artex-sandbox`). Once images succeed, archives and checksums are uploaded and the GitHub Release is published. Published releases cannot be overwritten—cut a new tag instead.
+The workflow pins the tagged commit, exports the frontend with Node.js 22, cross-compiles all five platform binaries with the Go version from `go.mod`, and produces zip archives plus `SHA256SUMS` and its Ed25519 signature `SHA256SUMS.sig`. AMD64 and ARM64 Docker images are built on native runners, smoke-tested against a temporary PostgreSQL instance, and scanned with Trivy; critical findings block multi-arch promotion. Once both architectures pass, multi-arch version and `latest` tags (`artex`, `artex-gateway`, `artex-sandbox`) are published. Archives, checksums, and signatures are uploaded and the GitHub Release is published. Published releases cannot be overwritten—cut a new tag instead. CI also runs actionlint, supply-chain pin checks, `govulncheck`, Trivy dependency scans, and the full test suite (see the upgrade/rollback matrix).
 
-Configure repository Actions variable `ARTEX_DOCKER_IMAGE` (`<dockerhub-user>/<image>`) and secrets `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` under **Settings → Secrets and variables → Actions**. Release archives use `GITHUB_TOKEN`; credentials are never embedded in source code or images.
+Configure repository Actions variables `ARTEX_DOCKER_IMAGE` (`<dockerhub-user>/<image>`) and `ARTEX_UPDATE_SIGNING_PUBLIC_KEY` (base64 Ed25519 public key), plus secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, and `ARTEX_RELEASE_SIGNING_KEY` (base64 Ed25519 private key) under **Settings → Secrets and variables → Actions**. Generate keys with `go run ./cmd/release-sign -generate` (the output contains the private key; run it in a controlled terminal and store it safely); store the private key only in the GitHub secret, never in source, logs, or images. Release archives use `GITHUB_TOKEN`; credentials are never embedded in source code or images.
 
 ### Migrating an Existing Docker Deployment to This Repository's Images
 
@@ -585,7 +589,7 @@ flowchart TB
 | **server** | `net/http` routing + JWT auth + SSE; `Manager` owns task, engine, and DB store lifecycles |
 | **engine** | One `plannerLoop` + N worker goroutines per task; intent claiming, timeouts, pause/drain |
 | **agent** | `goals` / `planner` / `worker` / `mainagent`; `ToolSet` exposes both graphs as LLM tools |
-| **db** | PostgreSQL persistence (`pgx`) for both graphs; idempotent `schema.sql` embedded via `go:embed` |
+| **db** | PostgreSQL persistence (`pgx`) for both graphs; versioned SQL migrations in `db/migrations/`, checksummed via `schema_migrations` |
 | **Subsystems** | Recording MITM proxy & transparent gateway, approval gate, async enrichment, MCP/skills/memory/reports |
 
 ### Dual-Graph Architecture: Exploration Graph + Asset Graph

@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -581,7 +582,17 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
 func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, presetTarget ...sandbox.Target) {
+	s.runConversationSyncWithTask(c, msg, busyKey, 0, presetTarget...)
+}
+
+// runConversationSyncWithTask is runConversationSync with an explicit task
+// binding for triggers whose sandbox is a shared session (e.g. merged tasks):
+// runtime prompt variables still get TaskID/TaskGoal/TaskScope/RunID.
+func (s *Server) runConversationSyncWithTask(c *db.Conversation, msg, busyKey string, taskID int64, presetTarget ...sandbox.Target) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	if taskID > 0 {
+		ctx = s.withTaskPromptContext(ctx, taskID)
+	}
 	if len(presetTarget) > 0 && presetTarget[0].Valid() {
 		ctx = sandbox.WithTarget(ctx, presetTarget[0])
 	}
@@ -689,6 +700,21 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
 	ctx = s.ensureConversationSandbox(ctx, c)
+	if c.SandboxScope == "task" && c.SandboxOwnerID != "" {
+		if id, err := strconv.ParseInt(c.SandboxOwnerID, 10, 64); err == nil && id > 0 {
+			ctx = s.withTaskPromptContext(ctx, id)
+		}
+	}
+	ctx = agent.EnsureTaskPromptContext(ctx, 0, "", nil)
+	if tc := agent.TaskPromptContextFrom(ctx); tc.TaskID != "" {
+		ctx = llmrec.WithTaskID(ctx, tc.TaskID)
+		if tc.RunID != "" {
+			ctx = llmrec.WithRunID(ctx, tc.RunID)
+		}
+	}
+	ctx = llmrec.WithAgentKey(ctx, c.AgentKey)
+	ctx = llmrec.WithWorker(ctx, c.AgentKey)
+	ctx = llmrec.WithEngine(ctx, "native")
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
@@ -1002,7 +1028,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		c.SandboxOwnerID = target.OwnerID
 	}
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && target.Valid() {
-		s.runConversationSync(c, msg, busyKey, target)
+		s.runConversationSyncWithTask(c, msg, busyKey, item.taskID, target)
 		if target.Scope == sandbox.ScopeTask {
 			if t, ok := s.m.Task(target.OwnerID); !ok || s.resolvedTaskStatus(t) != "running" {
 				mgr.RequestIdleStop(target)
@@ -1013,7 +1039,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		}
 		return
 	}
-	s.runConversationSync(c, msg, busyKey)
+	s.runConversationSyncWithTask(c, msg, busyKey, item.taskID)
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

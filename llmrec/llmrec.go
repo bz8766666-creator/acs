@@ -18,6 +18,10 @@ import (
 
 type taskIDContextKey struct{}
 type workerContextKey struct{}
+type runIDContextKey struct{}
+type intentIDContextKey struct{}
+type agentKeyContextKey struct{}
+type engineContextKey struct{}
 
 // WithTaskID attaches the owning task registry id to an LLM call. Session ids
 // are based on exploration ids, which are not interchangeable with task ids.
@@ -60,6 +64,73 @@ func workerFrom(ctx context.Context) string {
 	return strings.TrimSpace(worker)
 }
 
+// WithRunID attaches the runtime run id to one LLM call for cost attribution.
+func WithRunID(ctx context.Context, runID string) context.Context {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, runIDContextKey{}, runID)
+}
+
+func RunIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(runIDContextKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
+// WithIntentID attaches the worker intent node id to one LLM call.
+func WithIntentID(ctx context.Context, intentID int64) context.Context {
+	if intentID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, intentIDContextKey{}, intentID)
+}
+
+func IntentIDFrom(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	v, _ := ctx.Value(intentIDContextKey{}).(int64)
+	return v
+}
+
+// WithAgentKey attaches the agent identity (worker/planner/mainagent/custom).
+func WithAgentKey(ctx context.Context, agentKey string) context.Context {
+	agentKey = strings.TrimSpace(agentKey)
+	if agentKey == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, agentKeyContextKey{}, agentKey)
+}
+
+func AgentKeyFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(agentKeyContextKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
+// WithEngine attaches the execution engine (native / claudecode / strix).
+func WithEngine(ctx context.Context, engine string) context.Context {
+	engine = strings.TrimSpace(engine)
+	if engine == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, engineContextKey{}, engine)
+}
+
+func EngineFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(engineContextKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
 // Recorder wraps an llm.Provider and records every completion call.
 type Recorder struct {
 	inner llm.Provider
@@ -72,6 +143,10 @@ type Recorder struct {
 	thinkingType    string
 	reasoningEffort string
 	enabled         func() bool // reports whether recording is currently on; nil = always record
+	profileID       int64       // persisted llm_profiles id (0 for env/non-persisted config)
+	inputPrice      float64     // USD per 1M input tokens (snapshot at recorder build)
+	outputPrice     float64     // USD per 1M output tokens
+	cachedPrice     float64     // USD per 1M cached input tokens
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.
@@ -83,6 +158,20 @@ func Wrap(inner llm.Provider, pg *db.DB, model, profName, thinkingType, reasonin
 		inner: inner, pg: pg, model: model, prof: profName,
 		thinkingType: thinkingType, reasoningEffort: reasoningEffort, enabled: enabled,
 	}
+}
+
+// WrapWithProfile is Wrap plus the persisted profile id and the price snapshot
+// used to compute/record USD for each call.
+func WrapWithProfile(inner llm.Provider, pg *db.DB, model string, profile *db.LLMProfile, thinkingType, reasoningEffort string, enabled func() bool) *Recorder {
+	r := Wrap(inner, pg, model, "", thinkingType, reasoningEffort, enabled)
+	if profile != nil {
+		r.prof = profile.Name
+		r.profileID = profile.ID
+		r.inputPrice = profile.InputCostPerMTok
+		r.outputPrice = profile.OutputCostPerMTok
+		r.cachedPrice = profile.CachedInputCostPerMTok
+	}
+	return r
 }
 
 // parseSession extracts task id and worker role from session strings like
@@ -167,7 +256,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
 				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
@@ -245,7 +334,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	if err != nil {
 		status = "error"
 	}
-	r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 	if recordBodies {
 		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
 	}
@@ -264,7 +353,7 @@ func thinkingText(msg llm.Message) string {
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
 // zero-token calls with no model, which carry nothing worth metering.
-func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
 	if r.pg == nil {
 		return
 	}
@@ -272,22 +361,66 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
 		return
 	}
+	agentKey := AgentKeyFrom(ctx)
+	if agentKey == "" {
+		agentKey = worker
+	}
+	engine := EngineFrom(ctx)
+	if engine == "" {
+		engine = "native"
+	}
+	usd, priceSource := usageCost(usage, r.inputPrice, r.outputPrice, r.cachedPrice)
 	err := r.pg.InsertLLMUsage(&db.LLMUsage{
-		TaskID:        taskID,
-		ExplorationID: expID,
-		Worker:        worker,
-		Model:         r.model,
-		ProfileName:   r.prof,
-		LatencyMs:     latencyMs,
-		InputTokens:   usage.InputTokens,
-		OutputTokens:  usage.OutputTokens,
-		CacheRead:     usage.CacheReadTokens,
-		CacheWrite:    usage.CacheWriteTokens,
-		Status:        status,
+		TaskID:                 taskID,
+		ExplorationID:          expID,
+		Worker:                 worker,
+		Model:                  r.model,
+		ProfileName:            r.prof,
+		LatencyMs:              latencyMs,
+		InputTokens:            usage.InputTokens,
+		OutputTokens:           usage.OutputTokens,
+		CacheRead:              usage.CacheReadTokens,
+		CacheWrite:             usage.CacheWriteTokens,
+		Status:                 status,
+		USD:                    usd,
+		ProfileID:              r.profileID,
+		AgentKey:               agentKey,
+		RunID:                  RunIDFrom(ctx),
+		IntentID:               IntentIDFrom(ctx),
+		Engine:                 engine,
+		PriceSource:            priceSource,
+		InputCostPerMTok:       r.inputPrice,
+		OutputCostPerMTok:      r.outputPrice,
+		CachedInputCostPerMTok: r.cachedPrice,
 	})
 	if err != nil {
 		log.Printf("[llmusage] insert: %v", err)
 	}
+}
+
+// usageCost computes USD from the profile's per-1M-token prices. InputTokens is
+// the full input count and CacheReadTokens is the cached subset (per the SDK's
+// normalized Usage semantics); non-cached input bills at input price, cached
+// read at cached price (falling back to input price when no cache discount was
+// configured), and output at output price.
+func Cost(inputTokens, outputTokens, cacheRead int, inputPerMTok, outputPerMTok, cachedPerMTok float64) (float64, string) {
+	return usageCost(llm.Usage{InputTokens: inputTokens, OutputTokens: outputTokens, CacheReadTokens: cacheRead}, inputPerMTok, outputPerMTok, cachedPerMTok)
+}
+
+func usageCost(u llm.Usage, inputPerMTok, outputPerMTok, cachedPerMTok float64) (float64, string) {
+	if inputPerMTok == 0 && outputPerMTok == 0 && cachedPerMTok == 0 {
+		return 0, "none"
+	}
+	cached := cachedPerMTok
+	if cached == 0 {
+		cached = inputPerMTok
+	}
+	nonCached := u.InputTokens - u.CacheReadTokens
+	if nonCached < 0 {
+		nonCached = 0
+	}
+	usd := (float64(nonCached)*inputPerMTok + float64(u.CacheReadTokens)*cached + float64(u.OutputTokens)*outputPerMTok) / 1_000_000
+	return usd, "config"
 }
 
 // record persists one LLM call to PostgreSQL before the provider stream returns.

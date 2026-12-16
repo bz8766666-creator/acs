@@ -64,6 +64,10 @@ export interface Task {
   tokens?: TokenTotal; // whole-task token consumption
   llm_profile_id?: number; // LLM profile used; absent = default profile
   llm_profile_ids?: number[]; // ordered task-level failover chain
+  routing_policy_id?: number | null; // optional LLM tier-routing policy
+  budget_usd?: number; // task total USD budget; 0=unlimited
+  daily_budget_usd?: number; // UTC-day USD budget; 0=unlimited
+  run_budget_usd?: number; // per-agent-run USD budget; 0=unlimited
   active_llm_profile_id?: number; // profile used by the next LLM call
   llm_failover_state?: "default" | "ready" | "chain_exhausted" | string;
   llm_failover_reason?: string;
@@ -911,6 +915,7 @@ export interface ProfileUsage {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  usd?: number;
 }
 
 // One (profile, UTC day) token bucket for the dashboard's daily chart (new source).
@@ -920,6 +925,7 @@ export interface ProfileDayUsage {
   input_tokens: number;
   output_tokens: number;
   cache_read_tokens: number;
+  usd?: number;
 }
 
 // Response of GET /api/tokens/usage — the dashboard's "new" (llm_usage) token view.
@@ -1188,6 +1194,10 @@ export interface LLMProfile {
   rate_per_second: number;
   rate_per_minute: number;
   context_window_k?: number;
+  // 价格：USD / 1M tokens；0 = 未配置（该成分不计费，账本仍记录快照）
+  input_cost_per_mtok?: number;
+  output_cost_per_mtok?: number;
+  cached_input_cost_per_mtok?: number;
   // 思考开关(thinking.type): ""=不发送(默认) | "disabled"=关闭 | "enabled"=开启
   thinking_type?: string;
   // 思考强度: ""=不发送(默认) | "low"/"medium"/"high"/"xhigh"/"max"
@@ -1281,6 +1291,8 @@ export interface Agent {
   trigger_run_mode?: "serial" | "parallel"; // 串行排队 / 每次触发各自并发一个会话
   trigger_merge_mode?: "by_task" | "all" | "none"; // 仅 serial：同任务合并 / 全部合并 / 不合并
   trigger_max_parallel?: number; // 仅 parallel：每 agent 并发上限；0=不限
+  runtime?: string; // native | claudecode（Claude CLI runner）
+  tool_policy?: { allow?: string[]; deny?: string[] }; // 工具 allow/deny；支持 * 后缀
   // 绑定数量(仅列表接口返回)：可见 MCP / 可见 Skill / 绑定工具
   mcp_count?: number;
   skill_count?: number;
@@ -1306,7 +1318,7 @@ export interface AgentDetail {
   prompt: string;
   variables: PromptVar[];
   versions: PromptVersion[];
-  visibility: { mcp: number[]; skill: string[] };
+  visibility: { mcp: number[]; mcp_tools?: Record<string, Record<string, boolean>>; skill: string[] };
   // 可绑定的 LLM 配置候选(供「默认模型」下拉)；当前绑定见 agent.llm_profile_id
   llm_profiles?: { id: number; name: string; model: string; is_default: boolean }[];
   wrapup_prompt?: string; // 已保存的收尾提示词(空=用内置默认)

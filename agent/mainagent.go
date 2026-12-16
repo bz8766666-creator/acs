@@ -6,7 +6,9 @@ import (
 	"strconv"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/agentruntime"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/traffic"
@@ -38,6 +40,7 @@ type MainAgent struct {
 	nonStreamingFn  func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn    func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn     func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	guard           *guard.Guard                           // optional task guard
 }
 
 // SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
@@ -61,6 +64,9 @@ func (m *MainAgent) maxTokens() int {
 	}
 	return m.maxTokensFn()
 }
+
+// SetGuard installs the task guard used for intercept rules and scope enforcement.
+func (m *MainAgent) SetGuard(g *guard.Guard) { m.guard = g }
 
 func NewMainAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *MainAgent {
 	return &MainAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns}
@@ -107,8 +113,9 @@ const mainAgentDefaultTmpl = `你是一个授权渗透测试系统的"主 agent"
 
 不要编造发现；只根据工具返回的真实数据回答。`
 
-func mainAgentSystem(goal, dataDir, workDir string) string {
-	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+func mainAgentSystem(goal, dataDir, workDir string, tcs ...TaskPromptContext) string {
+	tc := firstTaskPromptContext(tcs)
+	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{TaskID: tc.TaskID, TaskGoal: tc.TaskGoal, TaskScope: tc.TaskScope, RunID: tc.RunID, Goal: goal, DataDir: dataDir, Now: nowStr()})
 	return body + artifactSpec(workDir)
 }
 
@@ -117,6 +124,15 @@ func mainAgentSystem(goal, dataDir, workDir string) string {
 // text / result) so the main-agent session shows its work — exactly like the
 // worker/planner sessions — not just the final answer.
 func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.AssetStore, ts *db.ExplorationStore, goal, message string, emit func(db.Activity), notify, resume func(), notifyGoal, notifyHint func([]string)) (string, error) {
+	ctx = intercept.WithTaskContext(ctx, strconv.FormatInt(taskID, 10), "mainagent", emit)
+	var scopeRows []db.TaskScope
+	if as != nil {
+		scopeRows, _ = as.ListTaskScope(taskID)
+	}
+	ctx = EnsureTaskPromptContext(ctx, taskID, goal, scopeRows)
+	if err := ensureRuntime("mainagent"); err != nil {
+		return "", err
+	}
 	tsx := NewToolSet(ts, "human")
 	tsx.SetFindingRecorder(m.findingRecorder)
 	if as != nil {
@@ -153,10 +169,11 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		tmpDir = ensureTmpDir(mainDir)
 		base = wrapLocalFileTools(base, mainDir, "")
 	}
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: mainDir, TmpDir: tmpDir})
+	ctx = WithRunInfo(ctx, RunInfo{AgentKey: "mainagent", TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: mainDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
-	system, boundary := deferredSystem(mainAgentSystem(goal, displayDataDir, displayWorkDir), def)
+	tc := TaskPromptContextFrom(ctx)
+	system, boundary := deferredSystem(mainAgentSystem(goal, displayDataDir, displayWorkDir, tc), def)
 	proxyAddr := m.proxyAddr
 	if m.proxyAddrFn != nil {
 		proxyAddr = m.proxyAddrFn()
@@ -187,6 +204,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
+		Hooks:           hooksOrNil(m.guard),
 		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
 		WebFetchProxy:   webFetchProxy,
 		WebFetchCACert:  m.proxyCACert,
@@ -199,7 +217,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		BashEnv:            bashEnv, // Bash 子命令默认走代理+信任 CA
 		WorkingDir:         mainDir, // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:      cmdOutDir(mainDir),
-		MaxTurns:           m.maxTurns, // 0 = unlimited (configurable in agent management)
+		MaxTurns:           m.maxTurns,                             // 0 = unlimited (configurable in agent management)
 		Compaction:         compactionConfig(m.compactionWindow()), // long chats stay within the window
 		Todos:              actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
 		// 命中预算(步数)→ SDK 跑收尾:向用户输出一句进展总结。Prompt 与收尾轮数可后台编辑(默认 10 轮)。
@@ -235,11 +253,18 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// C2: this session is fresh each turn; re-unlock skill-gated MCPs from prior
 	// Skill() calls in the reloaded history so revealed tools stay callable.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-	text, _, err := captureRunSession(ctx, s, message, func(r db.Activity) {
-		if emit != nil {
-			r.Worker = "mainagent"
-			emit(r)
-		}
+	var text string
+	_, err := runWithRuntime(ctx, "mainagent", agentruntime.RunRequest{
+		TaskID: taskID, SessionID: opts.SessionID, Prompt: message, WorkDir: mainDir,
+	}, func(ctx context.Context) (string, string, error) {
+		t, reason, err := captureRunSession(ctx, s, message, func(r db.Activity) {
+			if emit != nil {
+				r.Worker = "mainagent"
+				emit(r)
+			}
+		})
+		text = t
+		return t, string(reason), err
 	})
 	return text, err
 }

@@ -24,6 +24,18 @@ type LLMUsage struct {
 	CacheRead     int    `json:"cache_read"`
 	CacheWrite    int    `json:"cache_write"`
 	Status        string `json:"status"` // ok | error
+	// T2.1 cost/attribution dimensions. USD is computed at write time from the
+	// profile prices below; the snapshot makes historical rows explainable.
+	USD                    float64 `json:"usd"`
+	ProfileID              int64   `json:"profile_id,omitempty"`
+	AgentKey               string  `json:"agent_key,omitempty"`
+	RunID                  string  `json:"run_id,omitempty"`
+	IntentID               int64   `json:"intent_id,omitempty"`
+	Engine                 string  `json:"engine,omitempty"`
+	PriceSource            string  `json:"price_source,omitempty"`
+	InputCostPerMTok       float64 `json:"input_cost_per_mtok,omitempty"`
+	OutputCostPerMTok      float64 `json:"output_cost_per_mtok,omitempty"`
+	CachedInputCostPerMTok float64 `json:"cached_input_cost_per_mtok,omitempty"`
 }
 
 const llmUsageSchema = `
@@ -40,12 +52,26 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     output_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_read     INTEGER NOT NULL DEFAULT 0,
     cache_write    INTEGER NOT NULL DEFAULT 0,
-    status         TEXT
+    status         TEXT,
+    usd            DOUBLE PRECISION NOT NULL DEFAULT 0,
+    profile_id     BIGINT,
+    agent_key      TEXT,
+    run_id         TEXT,
+    intent_id      BIGINT,
+    engine         TEXT NOT NULL DEFAULT 'native',
+    price_source   TEXT NOT NULL DEFAULT '',
+    input_cost_per_mtok DOUBLE PRECISION NOT NULL DEFAULT 0,
+    output_cost_per_mtok DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cached_input_cost_per_mtok DOUBLE PRECISION NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_exp   ON llm_usage(exploration_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_ts    ON llm_usage(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_profile ON llm_usage(profile_id);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_agent ON llm_usage(agent_key, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_run ON llm_usage(run_id) WHERE run_id IS NOT NULL AND run_id <> '';
+CREATE INDEX IF NOT EXISTS idx_llm_usage_engine ON llm_usage(engine, ts DESC);
 `
 
 // EnsureLLMUsageTable creates the llm_usage metering table if it does not exist.
@@ -71,11 +97,19 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 	if u.ExplorationID > 0 {
 		expID = u.ExplorationID
 	}
+	engine := u.Engine
+	if engine == "" {
+		engine = "native"
+	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status,
+    usd, profile_id, agent_key, run_id, intent_id, engine, price_source, input_cost_per_mtok, output_cost_per_mtok, cached_input_cost_per_mtok)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,
+    $12,NULLIF($13,0),NULLIF($14,''),NULLIF($15,''),NULLIF($16,0),$17,$18,$19,$20,$21)`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status,
+		u.USD, u.ProfileID, u.AgentKey, u.RunID, u.IntentID, engine, u.PriceSource,
+		u.InputCostPerMTok, u.OutputCostPerMTok, u.CachedInputCostPerMTok)
 	return err
 }
 
@@ -111,13 +145,14 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, model`, taskID)
 // ProfileUsage aggregates the whole ledger's token spend for one LLM profile
 // (global, all tasks). Powers the dashboard's per-profile token card (new source).
 type ProfileUsage struct {
-	ProfileName      string `json:"profile_name"`
-	Calls            int    `json:"calls"`
-	Tasks            int    `json:"tasks"`
-	InputTokens      int    `json:"input_tokens"`
-	OutputTokens     int    `json:"output_tokens"`
-	CacheReadTokens  int    `json:"cache_read_tokens"`
-	CacheWriteTokens int    `json:"cache_write_tokens"`
+	ProfileName      string  `json:"profile_name"`
+	Calls            int     `json:"calls"`
+	Tasks            int     `json:"tasks"`
+	InputTokens      int     `json:"input_tokens"`
+	OutputTokens     int     `json:"output_tokens"`
+	CacheReadTokens  int     `json:"cache_read_tokens"`
+	CacheWriteTokens int     `json:"cache_write_tokens"`
+	USD              float64 `json:"usd"`
 }
 
 // UsageByProfile returns global token spend grouped by profile name, most-used
@@ -127,7 +162,7 @@ func (d *DB) UsageByProfile() ([]ProfileUsage, error) {
 SELECT COALESCE(profile_name,'') AS profile_name, COUNT(*) AS calls,
        COUNT(DISTINCT task_id) AS tasks,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
-       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
+       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0), COALESCE(SUM(usd),0)
 FROM llm_usage
 GROUP BY profile_name
 ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
@@ -139,7 +174,7 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
 	for rows.Next() {
 		var p ProfileUsage
 		if err := rows.Scan(&p.ProfileName, &p.Calls, &p.Tasks,
-			&p.InputTokens, &p.OutputTokens, &p.CacheReadTokens, &p.CacheWriteTokens); err != nil {
+			&p.InputTokens, &p.OutputTokens, &p.CacheReadTokens, &p.CacheWriteTokens, &p.USD); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -165,6 +200,7 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
 			current.OutputTokens += cold.OutputTokens
 			current.CacheReadTokens += cold.CacheReadTokens
 			current.CacheWriteTokens += cold.CacheWriteTokens
+			current.USD += cold.USD
 			byName[cold.ProfileName] = current
 		}
 	}
@@ -187,11 +223,12 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
 // chart. Unlike the activity-based chart, ts is the real call time, so this is
 // actual per-day consumption rather than tokens bucketed by task creation date.
 type ProfileDayUsage struct {
-	ProfileName     string `json:"profile_name"`
-	Date            string `json:"date"` // YYYY-MM-DD (UTC)
-	InputTokens     int    `json:"input_tokens"`
-	OutputTokens    int    `json:"output_tokens"`
-	CacheReadTokens int    `json:"cache_read_tokens"`
+	ProfileName     string  `json:"profile_name"`
+	Date            string  `json:"date"` // YYYY-MM-DD (UTC)
+	InputTokens     int     `json:"input_tokens"`
+	OutputTokens    int     `json:"output_tokens"`
+	CacheReadTokens int     `json:"cache_read_tokens"`
+	USD             float64 `json:"usd"`
 }
 
 // UsageDaily returns per-(profile, day) token buckets for the past `days` days
@@ -203,7 +240,7 @@ func (d *DB) UsageDaily(days int) ([]ProfileDayUsage, error) {
 	rows, err := d.Query(`
 SELECT COALESCE(profile_name,'') AS profile_name,
        to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read),0)
+       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read),0), COALESCE(SUM(usd),0)
 FROM llm_usage
 WHERE ts >= now() - ($1 * interval '1 day')
 GROUP BY profile_name, day
@@ -215,7 +252,7 @@ ORDER BY day`, days)
 	out := []ProfileDayUsage{}
 	for rows.Next() {
 		var p ProfileDayUsage
-		if err := rows.Scan(&p.ProfileName, &p.Date, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens); err != nil {
+		if err := rows.Scan(&p.ProfileName, &p.Date, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens, &p.USD); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -244,6 +281,7 @@ ORDER BY day`, days)
 			current.InputTokens += cold.InputTokens
 			current.OutputTokens += cold.OutputTokens
 			current.CacheReadTokens += cold.CacheReadTokens
+			current.USD += cold.USD
 			byKey[key] = current
 		}
 	}
@@ -332,4 +370,31 @@ func ParseExpID(s string) int64 {
 		return 0
 	}
 	return n
+}
+
+// LLMTaskCostUSD sums the unified cost ledger for one task across all engines.
+func (d *DB) LLMTaskCostUSD(taskID string) (float64, error) {
+	var usd float64
+	err := d.QueryRow(`SELECT COALESCE(SUM(usd),0) FROM llm_usage WHERE COALESCE(task_id,'')=$1`, taskID).Scan(&usd)
+	return usd, err
+}
+
+// LLMTaskDailyCostUSD sums one UTC calendar day for a task.
+func (d *DB) LLMTaskDailyCostUSD(taskID string, day time.Time) (float64, error) {
+	day = day.UTC()
+	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	var usd float64
+	err := d.QueryRow(`SELECT COALESCE(SUM(usd),0) FROM llm_usage WHERE COALESCE(task_id,'')=$1 AND ts >= $2 AND ts < $3`, taskID, start, end).Scan(&usd)
+	return usd, err
+}
+
+// LLMTaskRunCostUSD sums one agent run (task + run_id) for per-run budgets.
+func (d *DB) LLMTaskRunCostUSD(taskID, runID string) (float64, error) {
+	if runID == "" {
+		return 0, nil
+	}
+	var usd float64
+	err := d.QueryRow(`SELECT COALESCE(SUM(usd),0) FROM llm_usage WHERE COALESCE(task_id,'')=$1 AND run_id=$2`, taskID, runID).Scan(&usd)
+	return usd, err
 }

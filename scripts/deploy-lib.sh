@@ -410,7 +410,17 @@ prepare_env_for_docker(){
   abs_data="$(pwd)/data"
   if [ -z "$cur_data" ] || [ "$cur_data" = "/path/to/ARTEX/data" ]; then
     env_set ARTEX_HOST_DATA_DIR "$abs_data" "$file"
+    cur_data="$abs_data"
     ok_l "已设置 ARTEX_HOST_DATA_DIR=${abs_data}" "Set ARTEX_HOST_DATA_DIR=${abs_data}"
+  fi
+
+  # Strix runner runs as uid 10001 and needs its host job root writable; the
+  # bind mount would otherwise be created root-owned and the reader fails.
+  if [ -n "$cur_data" ]; then
+    mkdir -p "${cur_data}/strix/jobs" 2>/dev/null || true
+    if [ "$(id -u)" = "0" ]; then
+      chown 10001:10001 "${cur_data}/strix/jobs" 2>/dev/null || true
+    fi
   fi
 
   local cur_tok
@@ -425,6 +435,48 @@ prepare_env_for_docker(){
   if [ -z "$cur_docker_tok" ]; then
     env_set ARTEX_DOCKER_PROXY_TOKEN "$(rand 32)" "$file"
     ok_l "已自动生成 ARTEX_DOCKER_PROXY_TOKEN" "Auto-generated ARTEX_DOCKER_PROXY_TOKEN"
+  fi
+
+  local cur_strix_runner_tok cur_strix_docker_tok
+  cur_strix_runner_tok="$(env_get STRIX_RUNNER_TOKEN "$file")"
+  if [ -z "$cur_strix_runner_tok" ]; then
+    env_set STRIX_RUNNER_TOKEN "$(rand 32)" "$file"
+    ok_l "已自动生成 STRIX_RUNNER_TOKEN" "Auto-generated STRIX_RUNNER_TOKEN"
+  fi
+  cur_strix_docker_tok="$(env_get STRIX_DOCKER_PROXY_TOKEN "$file")"
+  if [ -z "$cur_strix_docker_tok" ]; then
+    env_set STRIX_DOCKER_PROXY_TOKEN "$(rand 32)" "$file"
+    ok_l "已自动生成 STRIX_DOCKER_PROXY_TOKEN" "Auto-generated STRIX_DOCKER_PROXY_TOKEN"
+  fi
+  env_ensure STRIX_SANDBOX_NETWORK "strix-sandbox" "$file"
+  env_ensure STRIX_JOB_TTL "24h" "$file"
+
+  local cur_claude_tok
+  cur_claude_tok="$(env_get CLAUDE_RUNNER_TOKEN "$file")"
+  if [ -z "$cur_claude_tok" ]; then
+    env_set CLAUDE_RUNNER_TOKEN "$(rand 32)" "$file"
+    ok_l "已自动生成 CLAUDE_RUNNER_TOKEN" "Auto-generated CLAUDE_RUNNER_TOKEN"
+  fi
+  if [ -n "$cur_data" ]; then
+    mkdir -p "${cur_data}/claude/jobs" 2>/dev/null || true
+    if [ "$(id -u)" = "0" ]; then
+      chown 10002:10002 "${cur_data}/claude/jobs" 2>/dev/null || true
+    fi
+  fi
+  env_ensure CAIRN_MIGRATION_ENABLED "false" "$file"
+  local cairn_migration_enabled
+  cairn_migration_enabled="$(env_get CAIRN_MIGRATION_ENABLED "$file")"
+  if [ "$cairn_migration_enabled" = "true" ] || [ "$cairn_migration_enabled" = "1" ]; then
+    local cur_cairn_tok
+    cur_cairn_tok="$(env_get CAIRN_SIDECAR_TOKEN "$file")"
+    if [ -z "$cur_cairn_tok" ]; then
+      env_set CAIRN_SIDECAR_TOKEN "$(rand 32)" "$file"
+      ok_l "已自动生成 CAIRN_SIDECAR_TOKEN" "Auto-generated CAIRN_SIDECAR_TOKEN"
+    fi
+    if [ -n "$cur_data" ]; then
+      mkdir -p "${cur_data}/cairn" 2>/dev/null || true
+      chmod 0755 "${cur_data}/cairn" 2>/dev/null || true
+    fi
   fi
 
   local compose_uses_builtin_proxy=0
@@ -955,6 +1007,20 @@ rollback_to_snapshot(){
   env_set ARTEX_SANDBOX_MODE "docker" .env
   if [ -f "$COMPOSE_FILE" ] && grep -Eq 'ARTEX_DOCKER_PROXY_TOKEN' "$COMPOSE_FILE"; then
     env_ensure ARTEX_DOCKER_PROXY_TOKEN "$(rand 32)" .env
+  fi
+  if [ -f "$COMPOSE_FILE" ] && grep -Eq 'STRIX_DOCKER_PROXY_TOKEN' "$COMPOSE_FILE"; then
+    env_ensure STRIX_RUNNER_TOKEN "$(rand 32)" .env
+    env_ensure STRIX_DOCKER_PROXY_TOKEN "$(rand 32)" .env
+  fi
+  if [ -f "$COMPOSE_FILE" ] && grep -Eq 'CLAUDE_RUNNER_TOKEN' "$COMPOSE_FILE"; then
+    env_ensure CLAUDE_RUNNER_TOKEN "$(rand 32)" .env
+  fi
+  if [ -f "$COMPOSE_FILE" ] && grep -Eq 'CAIRN_SIDECAR_TOKEN' "$COMPOSE_FILE"; then
+    # Old snapshots predate CAIRN_MIGRATION_ENABLED; only skip token recovery
+    # when the restored .env explicitly disabled migration.
+    if [ "$(env_get CAIRN_MIGRATION_ENABLED .env)" != "false" ]; then
+      env_ensure CAIRN_SIDECAR_TOKEN "$(rand 32)" .env
+    fi
   fi
   restore_snapshot_images "$meta"
 

@@ -11,6 +11,7 @@ import (
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
+
 // SourceIdentity identifies which sandbox container / task / chat / intent
 // originated a proxied request (#218 Phase 2).
 type SourceIdentity struct {
@@ -28,6 +29,10 @@ type SourceResolver func(srcIP string) (SourceIdentity, bool)
 // TaskBlacklistChecker evaluates task-scoped egress rules for a attributed task.
 // Returning a non-empty reason blocks the request.
 type TaskBlacklistChecker func(taskID, rawHost, scheme string) (reason, pattern string)
+
+// TaskScopeChecker evaluates the task authorization allowlist for a target host.
+// It is fail-closed when installed: a non-empty reason blocks the request.
+type TaskScopeChecker func(taskID string, rawHost, scheme string) (reason, pattern string)
 
 const proxyContextUserPrefix = "artexctx_"
 
@@ -128,6 +133,16 @@ func (t *Traffic) SetTaskBlacklistChecker(fn TaskBlacklistChecker) {
 	}
 	t.attrMu.Lock()
 	t.taskBlacklistFn = fn
+	t.attrMu.Unlock()
+}
+
+// SetTaskScopeChecker installs the per-task authorization allowlist evaluator.
+func (t *Traffic) SetTaskScopeChecker(fn TaskScopeChecker) {
+	if t == nil {
+		return
+	}
+	t.attrMu.Lock()
+	t.taskScopeFn = fn
 	t.attrMu.Unlock()
 }
 
@@ -276,16 +291,26 @@ func (t *Traffic) checkOutboundForSource(rawHost, scheme string, src SourceIdent
 	}
 	t.attrMu.RLock()
 	fn := t.taskBlacklistFn
+	scopeFn := t.taskScopeFn
 	t.attrMu.RUnlock()
-	if fn == nil {
-		return nil
+	if fn != nil {
+		if reason, pat := fn(src.OwnerID, rawHost, scheme); reason != "" {
+			return &blockMatch{
+				Reason:   reason,
+				RuleKind: "task_intercept",
+				Pattern:  pat,
+				Source:   "asset_intercept",
+			}
+		}
 	}
-	if reason, pat := fn(src.OwnerID, rawHost, scheme); reason != "" {
-		return &blockMatch{
-			Reason:   reason,
-			RuleKind: "task_intercept",
-			Pattern:  pat,
-			Source:   "asset_intercept",
+	if scopeFn != nil {
+		if reason, pat := scopeFn(src.OwnerID, rawHost, scheme); reason != "" {
+			return &blockMatch{
+				Reason:   reason,
+				RuleKind: "task_scope",
+				Pattern:  pat,
+				Source:   "task_scope",
+			}
 		}
 	}
 	return nil

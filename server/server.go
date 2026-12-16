@@ -24,6 +24,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/intercept/jev"
+	"github.com/Autumn-27/artex/internal/agentruntime"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
@@ -177,6 +178,9 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string) *Server {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_KEY_DIR")); v != "" {
+		keyDir = v
+	}
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
@@ -218,6 +222,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		return s.llmOn
 	})
 	s.engine.SetProxyFailureHandler(s.handleProxyFailure)
+	agent.BudgetCheck = func(ctx context.Context) error {
+		taskID := llmrec.TaskIDFrom(ctx)
+		if taskID == "" {
+			return nil
+		}
+		if b := s.checkTaskBudget(taskID, llmrec.RunIDFrom(ctx)); b != nil {
+			s.pauseTaskForBudget(taskID, b.Reason)
+			return b
+		}
+		return nil
+	}
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
 	}
@@ -274,6 +289,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			return a.TaskTimeoutWrapupMaxTurns, true
 		}
 		wireAgentAugment(m.pg, s.skillDir, m.dir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
+		wireAgentRuntime(m.pg)                                 // agents.runtime / tool_policy 运行面
+		agentruntime.ClaudeCodeRun = s.runClaudeCodeRuntime    // T4.2 runtime=claudecode 执行面
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
@@ -351,6 +368,7 @@ func (s *Server) Close() {
 		}
 	}
 }
+
 // Restored deadline and worker loops must inherit the same context as new tasks,
 // including the side-question checkpoint publisher installed during startup.
 func (s *Server) restoreTaskRuntimes() {
@@ -737,7 +755,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 		return nil, agent.Config{}, false
 	}
 	if profile != nil {
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profile.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
+		prov = llmrec.WrapWithProfile(prov, s.m.PG(), cfg.Model, profile, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
 		prov = bindSideProvider(prov, cfg, id, profile.Name)
 	}
 	s.provByProfile[id] = &provEntry{prov: prov, cfg: cfg, jev: false}
@@ -934,6 +952,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
 	mux.HandleFunc("POST /api/tasks/{id}/resume", s.resumeTask)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
+	mux.HandleFunc("PUT /api/tasks/{id}/routing-policy", s.setTaskRoutingPolicy)
+	mux.HandleFunc("GET /api/tasks/{id}/routing-state", s.taskRoutingState)
+	mux.HandleFunc("GET /api/tasks/{id}/budget", s.taskBudgetStatus)
+	mux.HandleFunc("PUT /api/tasks/{id}/budget", s.setTaskBudgets)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
@@ -1176,6 +1198,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
 	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
+	mux.HandleFunc("GET /api/llm/routing-policies", s.listLLMRoutingPolicies)
+	mux.HandleFunc("POST /api/llm/routing-policies", s.saveLLMRoutingPolicy)
+	mux.HandleFunc("DELETE /api/llm/routing-policies/{id}", s.deleteLLMRoutingPolicy)
 
 	// 拦截规则管理
 	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)
@@ -1238,6 +1263,7 @@ func (s *Server) Handler() http.Handler {
 	top.Handle("/", s.requireBasicAuth(root))
 	return s.blockSandboxAdminAccess(top)
 }
+
 // --- handlers ---
 
 // health requires the optional Basic Auth gate but no admin JWT, and exposes no application fingerprints.
@@ -2035,8 +2061,12 @@ type createTaskReq struct {
 	CategoryID           *int64           `json:"category_id,omitempty"`
 	Description          string           `json:"description"`
 	Goal                 string           `json:"goal"`
-	LLMProfileID         *int64           `json:"llm_profile_id,omitempty"`  // 指定运行本任务的 LLM 配置;省略/null=用激活配置
-	LLMProfileIDs        []int64          `json:"llm_profile_ids,omitempty"` // 有序任务级配置链;第一项初始生效
+	LLMProfileID         *int64           `json:"llm_profile_id,omitempty"`    // 指定运行本任务的 LLM 配置;省略/null=用激活配置
+	LLMProfileIDs        []int64          `json:"llm_profile_ids,omitempty"`   // 有序任务级配置链;第一项初始生效
+	RoutingPolicyID      *int64           `json:"routing_policy_id,omitempty"` // 可选 LLM 档位路由策略;nil=不启用
+	BudgetUSD            float64          `json:"budget_usd,omitempty"`
+	DailyBudgetUSD       float64          `json:"daily_budget_usd,omitempty"`
+	RunBudgetUSD         float64          `json:"run_budget_usd,omitempty"`
 	SourceTaskIDs        []string         `json:"source_task_ids,omitempty"` // 仅直接、只读继承的来源任务
 	CompanyIDs           []int64          `json:"company_ids,omitempty"`     // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
 	NoResultSeconds      int              `json:"no_result_seconds"`
@@ -2051,7 +2081,7 @@ type createTaskReq struct {
 	WorkerCount          int              `json:"worker_count,omitempty"`     // 本任务 Worker 数;0/省略=用全局默认;上限50
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
-	ProxyRoute *ProxyRouteInput `json:"proxy_route,omitempty"` // 任务容器出口代理配置(inherit/direct/pool/proxy)
+	ProxyRoute     *ProxyRouteInput       `json:"proxy_route,omitempty"` // 任务容器出口代理配置(inherit/direct/pool/proxy)
 }
 
 // taskCreateError is a rejected task creation: an HTTP-style status plus a
@@ -2095,6 +2125,18 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 	}
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
 		return nil, &taskCreateError{Status: 400, Msg: err.Error()}
+	}
+	if req.RoutingPolicyID != nil {
+		if *req.RoutingPolicyID <= 0 {
+			return nil, &taskCreateError{Status: 400, Msg: "routing_policy_id 无效"}
+		}
+		pol, err := s.m.pg.GetLLMRoutingPolicy(*req.RoutingPolicyID)
+		if err != nil || pol == nil {
+			return nil, &taskCreateError{Status: 400, Msg: "LLM 路由策略不存在"}
+		}
+	}
+	if req.BudgetUSD < 0 || req.DailyBudgetUSD < 0 || req.RunBudgetUSD < 0 {
+		return nil, &taskCreateError{Status: 400, Msg: "任务 USD 预算不能为负数"}
 	}
 	if err := db.NormalizeNoResultOptions(&db.TaskCreateOptions{NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity}); err != nil {
 		return nil, &taskCreateError{Status: 400, Msg: err.Error()}
@@ -2185,6 +2227,10 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 		Schedule: schedule,
 		Name:     strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
+		RoutingPolicyID: req.RoutingPolicyID,
+		BudgetUSD:       req.BudgetUSD,
+		DailyBudgetUSD:  req.DailyBudgetUSD,
+		RunBudgetUSD:    req.RunBudgetUSD,
 		NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled:   req.CoverageEnabled,
@@ -3037,6 +3083,10 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		// 所以只记日志、不向调用方报错。
 		from, found, notified, err := s.m.pg.SetFindingStatusWithNotify(r.Context(), id, *body.Status)
 		if err != nil {
+			if errors.Is(err, db.ErrFindingStatusTransition) {
+				writeErr(w, 400, err.Error())
+				return
+			}
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -4077,14 +4127,14 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		count = matched
 	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":   s.m.TrafficEnabled(), // reflect the capture toggle
+		"enabled":             s.m.TrafficEnabled(), // reflect the capture toggle
 		"store_error_traffic": s.storeErrorTrafficEnabled(),
-		"proxy":     s.m.ProxyAddr(),
-		"count":     count,   // total recorded (unfiltered)
-		"total":     matched, // rows matching the current filter (for pagination)
-		"page":      page,
-		"size":      size,
-		"exchanges": trafficDTOs(ex),
+		"proxy":               s.m.ProxyAddr(),
+		"count":               count,   // total recorded (unfiltered)
+		"total":               matched, // rows matching the current filter (for pagination)
+		"page":                page,
+		"size":                size,
+		"exchanges":           trafficDTOs(ex),
 	})
 }
 

@@ -536,6 +536,10 @@ func (t *ToolSet) listUntestedAssets() actool.CoreTool {
 }
 
 // listAssets lets an agent query the asset table.
+// ListAssetsTool exposes the task-scoped list_assets tool to the MCP gateway.
+func (t *ToolSet) ListAssetsTool() actool.CoreTool   { return t.listAssets() }
+func (t *ToolSet) InsertAssetsTool() actool.CoreTool { return t.insertAssets() }
+
 func (t *ToolSet) listAssets() actool.CoreTool {
 	return readTool(
 		"list_assets",

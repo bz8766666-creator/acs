@@ -1,10 +1,11 @@
-// Command artex runs the ARTEX backend: the dual SQLite graph stores,
+// Command artex runs the ARTEX backend: PostgreSQL-backed dual graph stores,
 // the event-driven exploration engine, and the JSON HTTP API consumed by the
 // shadcn/ui frontend.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -13,12 +14,17 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/builtinskills"
 	"github.com/Autumn-27/artex/internal/dockerproxy"
+	"github.com/Autumn-27/artex/internal/secretbox"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
@@ -60,11 +66,42 @@ func main() {
 
 func run() int {
 	var (
-		addr    = flag.String("addr", ":8787", "HTTP listen address")
-		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
-		proxy   = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		addr          = flag.String("addr", ":8787", "HTTP listen address")
+		dataDir       = flag.String("data", filepath.Join(config.BaseDir(), "data"), "local data directory (traffic SQLite index, files, archives; default: data/ next to the executable)")
+		proxy         = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		migrateDryRun = flag.Bool("migrate-dry-run", false, "print pending database migrations without applying them and exit")
 	)
 	flag.Parse()
+
+	if *migrateDryRun {
+		dsn, source, err := db.DSN()
+		if err != nil {
+			log.Printf("[migrate] %v", err)
+			return 1
+		}
+		plan, err := db.PlanMigrations(context.Background(), dsn)
+		if err != nil {
+			log.Printf("[migrate] dry-run failed: %v", err)
+			return 1
+		}
+		fmt.Printf("database source: %s\n", source)
+		bad := false
+		for _, p := range plan {
+			status := "pending"
+			switch {
+			case p.Applied && p.ChecksumMatch:
+				status = "applied"
+			case p.Applied && !p.ChecksumMatch:
+				status = "CHECKSUM MISMATCH"
+				bad = true
+			}
+			fmt.Printf("%-7s %-32s %s\n", status, p.Version, p.Name)
+		}
+		if bad {
+			return 1
+		}
+		return 0
+	}
 
 	// hand the build version to the server package so GET /api/health can report it
 	// to the frontend top bar.
@@ -98,6 +135,38 @@ func run() int {
 		log.Printf("[config] 配置文件: %s (不存在 — 将仅尝试环境变量 ARTEX_PG_DSN)", cfgPath)
 	}
 
+	// Deployment is deliberately single-instance: Engine, scheduler, worker pools
+	// and trigger watermarks live in this process. Take the PostgreSQL instance
+	// lock before any startup mutation so a second replica beside the same
+	// database refuses to start instead of duplicating planning/LLM work.
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, shutdown := shutdownContext(sigCtx)
+	defer shutdown(agent.AbortShutdown)
+
+	dsn, _, err := db.DSN()
+	if err != nil {
+		log.Printf("[instance] resolve database config: %v", err)
+		return 1
+	}
+	var instanceLockLost atomic.Bool
+	instanceLock, err := db.AcquireInstanceLock(ctx, dsn, func(lockErr error) {
+		if instanceLockLost.CompareAndSwap(false, true) {
+			log.Printf("[instance] lost singleton lock: %v; shutting down", lockErr)
+			shutdown(agent.AbortShutdown)
+		}
+	})
+	if err != nil {
+		if errors.Is(err, db.ErrInstanceLocked) {
+			log.Printf("[instance] refuse to start: %v (ARTEX deployment is single-instance; run one replica per database)", err)
+		} else {
+			log.Printf("[instance] acquire singleton lock: %v", err)
+		}
+		return 1
+	}
+	defer instanceLock.Close()
+	log.Printf("[instance] singleton lock acquired (pid=%d); single-instance deployment enforced", os.Getpid())
+
 	// 页面「恢复备份」暂存的数据必须在任何组件打开数据目录与数据库之前装好。
 	skillDir := config.SkillDir()
 	if abs, err := filepath.Abs(skillDir); err == nil {
@@ -110,24 +179,54 @@ func run() int {
 	}
 	server.SetBootRestoreResult(restoreResult)
 
-	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, shutdown := shutdownContext(sigCtx)
-	defer shutdown(agent.AbortShutdown)
+	// Credential-at-rest key: kept in the same dedicated key directory as the
+	// JWT key, outside the browsable data directory and outside backup packages.
+	keyDir := config.BaseDir()
+	if v := strings.TrimSpace(os.Getenv("ARTEX_KEY_DIR")); v != "" {
+		keyDir = v
+	}
+	secretKey, err := secretbox.LoadOrCreateKey(filepath.Join(keyDir, "secrets.key"))
+	if err != nil {
+		log.Fatalf("[secrets] load key: %v", err)
+	}
+	if err := secretbox.SetKey(secretKey); err != nil {
+		log.Fatalf("[secrets] install key: %v", err)
+	}
 
 	mgr, err := server.NewManager(*dataDir, *proxy)
 	if err != nil {
 		log.Fatalf("open stores: %v", err)
 	}
 	defer mgr.Close()
+	if pg := mgr.PG(); pg != nil {
+		if err := pg.EncryptLegacySecrets(); err != nil {
+			log.Fatalf("encrypt legacy secrets: %v", err)
+		}
+	}
 
 	// Surviving this long means a freshly swapped-in build actually works, so drop
 	// the upgrade marker and stop counting attempts. Until it fires, every boot
 	// increments the count and a build that keeps dying gets rolled back.
 	settle := time.AfterFunc(selfupdate.SettleDelay, selfupdate.Settle)
 	defer settle.Stop()
+	if selfupdate.SignedUpdates() {
+		log.Printf("[update] 自更新签名校验已启用（Ed25519）")
+	} else {
+		log.Printf("[update] 自更新仅校验 SHA256SUMS（未固定更新公钥）")
+	}
 
 	log.Printf("[config] skill 目录: %s", skillDir)
+	skillSync, syncErr := builtinskills.Sync(skillDir, filepath.Join(*dataDir, "builtin-skills.json"), version)
+	if skillSync != nil {
+		log.Printf("[skills] 内置技能同步: installed=%d updated=%d up_to_date=%d preserved=%d",
+			len(skillSync.Installed), len(skillSync.Updated), len(skillSync.UpToDate), len(skillSync.Preserved))
+		for _, warning := range skillSync.Warnings {
+			log.Printf("[skills] %s", warning)
+		}
+	}
+	if syncErr != nil {
+		log.Printf("[skills] 内置技能同步未完成（保留现有文件继续启动）: %v", syncErr)
+	}
 	log.Printf("[config] 工具资源限制: %s", toolguard.FromEnv().Summary())
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
 	defer srv.Close()
@@ -153,6 +252,9 @@ func run() int {
 	case <-server.RestartRequested():
 		code = selfupdate.ExitRestart
 		shutdown(agent.AbortShutdown)
+	}
+	if code == 0 && instanceLockLost.Load() {
+		code = 1
 	}
 
 	log.Println("shutting down...")

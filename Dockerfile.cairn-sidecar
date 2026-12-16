@@ -1,0 +1,22 @@
+# T5.1 read-only Cairn snapshot sidecar. Contains only the sidecar binary; it
+# mounts a read-only snapshot directory and never receives ARTEX secrets.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG TARGETARCH
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+      ca-certificates curl tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10003 --home /var/lib/cairn-sidecar --shell /usr/sbin/nologin cairn-sidecar \
+    && mkdir -p /data/cairn /var/lib/cairn-sidecar \
+    && chown -R 10003:10003 /var/lib/cairn-sidecar
+WORKDIR /var/lib/cairn-sidecar
+COPY dist/${TARGETARCH}/cairn-sidecar /usr/local/bin/cairn-sidecar
+RUN chmod 0755 /usr/local/bin/cairn-sidecar
+ENV CAIRN_SNAPSHOT_PATH=/data/cairn/cairn.db \
+    HOME=/tmp \
+    TZ=Asia/Shanghai
+USER 10003:10003
+EXPOSE 8792
+ENTRYPOINT ["/usr/local/bin/cairn-sidecar"]
+CMD ["serve"]

@@ -336,7 +336,10 @@ function ProfileSheet({
   const [keyHint, setKeyHint] = React.useState("");
   const [rps, setRps] = React.useState("0");
   const [rpm, setRpm] = React.useState("0");
-  const [cw, setCw] = React.useState("0"); // 上下文窗口(K tokens);0=默认200K
+  const [cw, setCw] = React.useState("0");
+  const [inputPrice, setInputPrice] = React.useState("0");
+  const [outputPrice, setOutputPrice] = React.useState("0");
+  const [cachedPrice, setCachedPrice] = React.useState("0"); // 上下文窗口(K tokens);0=默认200K
   const [thinkingType, setThinkingType] = React.useState(NONE);
   const [effort, setEffort] = React.useState(NONE);
   const [priority, setPriority] = React.useState("0"); // 轮询顺位;越大越先
@@ -371,6 +374,9 @@ function ProfileSheet({
     setRps(String(profile?.rate_per_second ?? 0));
     setRpm(String(profile?.rate_per_minute ?? 0));
     setCw(String(profile?.context_window_k ?? 0));
+    setInputPrice(String(profile?.input_cost_per_mtok ?? 0));
+    setOutputPrice(String(profile?.output_cost_per_mtok ?? 0));
+    setCachedPrice(String(profile?.cached_input_cost_per_mtok ?? 0));
     setThinkingType(fromStore(profile?.thinking_type));
     setEffort(fromStore(profile?.reasoning_effort));
     setPriority(String(profile?.priority ?? 0));
@@ -458,6 +464,9 @@ function ProfileSheet({
         rate_per_second: Number(rps) || 0,
         rate_per_minute: Number(rpm) || 0,
         context_window_k: Number(cw) || 0,
+        input_cost_per_mtok: Math.max(0, Number(inputPrice) || 0),
+        output_cost_per_mtok: Math.max(0, Number(outputPrice) || 0),
+        cached_input_cost_per_mtok: Math.max(0, Number(cachedPrice) || 0),
         thinking_type: toStore(thinkingType),
         reasoning_effort: toStore(effort),
         priority: Number(priority) || 0,
@@ -662,6 +671,48 @@ function ProfileSheet({
             </div>
           </div>
           <p className="-mt-2 text-muted-foreground text-xs">{ui("screen.1307d9b7f2242d")}</p>
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-2">
+              <Label htmlFor="p-input-price">{ui("screen.dd584275e1be216f")}</Label>
+              <Input
+                id="p-input-price"
+                type="number"
+                min={0}
+                step="0.01"
+                value={inputPrice}
+                onChange={(e) => setInputPrice(e.target.value)}
+                placeholder="0"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="p-output-price">{ui("screen.94d73e14aed9f519")}</Label>
+              <Input
+                id="p-output-price"
+                type="number"
+                min={0}
+                step="0.01"
+                value={outputPrice}
+                onChange={(e) => setOutputPrice(e.target.value)}
+                placeholder="0"
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="p-cached-price">{ui("screen.1d8d6224bf7b3285")}</Label>
+              <Input
+                id="p-cached-price"
+                type="number"
+                min={0}
+                step="0.01"
+                value={cachedPrice}
+                onChange={(e) => setCachedPrice(e.target.value)}
+                placeholder="0"
+              />
+            </div>
+          </div>
+          <p className="-mt-2 text-muted-foreground text-xs">
+            {ui("screen.233001371ef967af")}
+          </p>
 
           <div className="grid gap-3 rounded-lg border p-3">
             <div className="flex items-center justify-between gap-4">

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,77 @@ var platformToolKeys = []string{
 	"create_custom_tool", "update_custom_tool",
 	"create_mcp", "update_mcp",
 	"delete_assets_by_host",
+}
+
+const (
+	platformToolApprovalRuleName       = "[内置] Auto 平台工具需人工审批"
+	platformToolApprovalRulePattern    = `^(create_skill|update_skill_file|create_custom_tool|update_custom_tool|create_mcp|update_mcp|delete_assets_by_host)$`
+	platformToolApprovalFlag           = "intercept_platform_tools_v1"
+	platformToolApprovalTimeoutSeconds = 300
+)
+
+// seedPlatformToolApproval makes Auto's platform-management tools pass through the
+// existing human approval queue. These tools can persist new shell/HTTP/MCP
+// execution surfaces or delete global assets; letting prompt-influenced agent
+// content invoke them without a human decision is too broad. The rule is a normal
+// intercept rule, so operators can edit/disable it in the UI after the one-time
+// seed. The enabled-tool list is also extended once, for databases that already
+// saved a setting before these tools existed.
+func (s *Server) seedPlatformToolApproval() {
+	s.seedPlatformToolApprovalOnce(platformToolApprovalRuleName, platformToolApprovalFlag)
+}
+
+func (s *Server) seedPlatformToolApprovalOnce(ruleName, flag string) {
+	if s.m == nil || s.m.pg == nil || s.m.interceptor == nil {
+		return
+	}
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "done" {
+		return
+	}
+	tools, err := s.m.interceptor.GetEnabledTools()
+	if err != nil {
+		log.Printf("[intercept] Auto 平台工具审批: 读取拦截工具列表失败: %v", err)
+		return
+	}
+	have := make(map[string]bool, len(tools))
+	for _, name := range tools {
+		have[name] = true
+	}
+	for _, name := range platformToolKeys {
+		if !have[name] {
+			tools = append(tools, name)
+			have[name] = true
+		}
+	}
+	if err := s.m.interceptor.SetEnabledTools(tools); err != nil {
+		log.Printf("[intercept] Auto 平台工具审批: 保存拦截工具列表失败: %v", err)
+		return
+	}
+	rules, err := s.m.pg.ListInterceptRules()
+	if err != nil {
+		log.Printf("[intercept] Auto 平台工具审批: 读取规则失败: %v", err)
+		return
+	}
+	exists := false
+	for _, r := range rules {
+		if r.Name == ruleName {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		if _, err := s.m.pg.CreateInterceptRule(ruleName, "tool_name", "regex", platformToolApprovalRulePattern,
+			"ask", "Auto 平台工具会创建/修改持久化执行面（skill、自定义工具、MCP）或删除全局资产，需要人工审批",
+			110, true, true, platformToolApprovalTimeoutSeconds, "deny"); err != nil {
+			log.Printf("[intercept] Auto 平台工具审批: 写入规则失败: %v", err)
+			return
+		}
+		log.Printf("[intercept] 已启用 Auto 平台工具人工审批（超时 %ds 拒绝）", platformToolApprovalTimeoutSeconds)
+	}
+	s.m.interceptor.Invalidate()
+	if err := s.m.pg.SetSetting(flag, "done"); err != nil {
+		log.Printf("[intercept] Auto 平台工具审批: 保存标记失败: %v", err)
+	}
 }
 
 // ---- assets ----

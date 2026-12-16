@@ -62,6 +62,10 @@ type TaskDTO struct {
 	Findings           FindingSeverityDTO `json:"findings"`                 // 该任务已登记的漏洞数（findings 表，按严重度分档）
 	LLMProfileID       *int64             `json:"llm_profile_id,omitempty"` // LLM profile used for this task; nil = default
 	LLMProfileIDs      []int64            `json:"llm_profile_ids"`
+	RoutingPolicyID    *int64             `json:"routing_policy_id,omitempty"`
+	BudgetUSD          float64            `json:"budget_usd,omitempty"`
+	DailyBudgetUSD     float64            `json:"daily_budget_usd,omitempty"`
+	RunBudgetUSD       float64            `json:"run_budget_usd,omitempty"`
 	ActiveLLMProfileID *int64             `json:"active_llm_profile_id,omitempty"`
 	LLMFailoverState   string             `json:"llm_failover_state"`
 	LLMFailoverReason  string             `json:"llm_failover_reason,omitempty"`
@@ -74,11 +78,11 @@ type TaskDTO struct {
 	WorkerActualCount  int                `json:"worker_actual_count"` // live pool loops, including draining workers
 	WorkerTargetCount  int                `json:"worker_target_count"` // desired worker slots
 
-	NoResultSeconds     int    `json:"no_result_seconds"`
-	NoResultMinFindings int    `json:"no_result_min_findings"`
-	NoResultMinSeverity string `json:"no_result_min_severity"`
-	StopReason          string `json:"stop_reason"`
-	ProxyRoute *TaskProxyRouteDTO `json:"proxy_route,omitempty"`
+	NoResultSeconds     int                `json:"no_result_seconds"`
+	NoResultMinFindings int                `json:"no_result_min_findings"`
+	NoResultMinSeverity string             `json:"no_result_min_severity"`
+	StopReason          string             `json:"stop_reason"`
+	ProxyRoute          *TaskProxyRouteDTO `json:"proxy_route,omitempty"`
 }
 
 type ProxyReconnectDTO struct {
@@ -174,6 +178,10 @@ func taskDTO(t *Task, status string) TaskDTO {
 		Queued:             lifecycle.Queued,
 		LLMProfileID:       llmState.ProfileID,
 		LLMProfileIDs:      profileIDs,
+		RoutingPolicyID:    t.RoutingPolicyID,
+		BudgetUSD:          t.BudgetUSD,
+		DailyBudgetUSD:     t.DailyBudgetUSD,
+		RunBudgetUSD:       t.RunBudgetUSD,
 		ActiveLLMProfileID: llmState.ActiveID,
 		LLMFailoverState:   llmState.FailoverState,
 		LLMFailoverReason:  llmState.FailoverReason,
@@ -380,9 +388,12 @@ type FindingDTO struct {
 	ID                   string `json:"id"`
 	FindingID            string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
 	VulnClass            string `json:"vulnclass"`
-	Name                 string `json:"name,omitempty"` // 漏洞名称;为空时前端回退展示 vulnclass
-	Severity             string `json:"severity"`       // critical | high | medium | low
-	Status               string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	Name                 string `json:"name,omitempty"`   // 漏洞名称;为空时前端回退展示 vulnclass
+	Severity             string `json:"severity"`         // critical | high | medium | low
+	Status               string `json:"status"`           // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	Source               string `json:"source,omitempty"` // native | strix | external | ...
+	SourceRef            string `json:"source_ref,omitempty"`
+	DedupKey             string `json:"dedup_key,omitempty"`
 	Summary              string `json:"summary"`
 	Evidence             string `json:"evidence"`
 	Remark               string `json:"remark,omitempty"` // 人工备注
@@ -456,6 +467,7 @@ func findingDTO(n *db.Node) FindingDTO {
 		Name:      p.Name,
 		Severity:  p.Severity,
 		Status:    db.FindingPending,
+		Source:    db.FindingSourceNative,
 		Summary:   p.Summary,
 		Evidence:  rawString(p.Evidence),
 		TS:        rfc3339(n.CreatedAt),
@@ -486,6 +498,7 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 		if m, ok := meta[n.ID]; ok {
 			d.FindingID = i64s(m.ID)
 			d.Status = m.Status
+			d.Source = m.Source
 			d.Remark = m.Remark
 			d.Evidence = m.Evidence
 			d.TrafficCount = m.TrafficCount
@@ -524,6 +537,9 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Name:                 f.Name,
 		Severity:             f.Severity,
 		Status:               status,
+		Source:               f.Source,
+		SourceRef:            f.SourceRef,
+		DedupKey:             f.DedupKey,
 		Summary:              f.Summary,
 		Evidence:             f.Evidence,
 		Remark:               f.Remark,
@@ -626,9 +642,11 @@ type AgentDTO struct {
 	InteractiveShell bool   `json:"interactive_shell"`
 	LLMProfileID     *int64 `json:"llm_profile_id"` // 绑定的 LLM 配置;null=跟随任务/全局
 	// P3 触发后处理策略(仅自定义 agent 有意义)。
-	TriggerRunMode     string `json:"trigger_run_mode"`
-	TriggerMergeMode   string `json:"trigger_merge_mode"`
-	TriggerMaxParallel int    `json:"trigger_max_parallel"`
+	TriggerRunMode     string          `json:"trigger_run_mode"`
+	TriggerMergeMode   string          `json:"trigger_merge_mode"`
+	TriggerMaxParallel int             `json:"trigger_max_parallel"`
+	Runtime            string          `json:"runtime"`
+	ToolPolicy         json.RawMessage `json:"tool_policy"`
 	// binding counts (populated only by the list endpoint) — shown on agent cards.
 	McpCount   int `json:"mcp_count"`
 	SkillCount int `json:"skill_count"`
@@ -652,6 +670,8 @@ func agentDTO(a *db.Agent) AgentDTO {
 		TriggerRunMode:     a.TriggerRunMode,
 		TriggerMergeMode:   a.TriggerMergeMode,
 		TriggerMaxParallel: a.TriggerMaxParallel,
+		Runtime:            a.Runtime,
+		ToolPolicy:         a.ToolPolicy,
 	}
 }
 

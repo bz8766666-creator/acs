@@ -28,7 +28,7 @@ func TestResumeTaskToolReopensDoneTaskWithOpenIntents(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 
 	task, err := m.CreateTask("reopen done task", "finish open intents", nil, 0, 0)
 	if err != nil {
@@ -93,7 +93,7 @@ func TestResumeTaskToolRefusesDoneTaskWithNoOpenWork(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 
 	task, err := m.CreateTask("done no work", "all goals met", nil, 0, 0)
 	if err != nil {
@@ -131,7 +131,7 @@ func TestResumeTaskToolInMainAgentContextDefaultsAndScopesTaskID(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 
 	task1, err := m.CreateTask("task1", "goal1", nil, 0, 0)
 	if err != nil {
@@ -191,7 +191,7 @@ func TestSetTaskGoalsAndAddTaskIntentReviveDoneAndPausedTasks(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 
 	s := newAdmissionTestServer(m, nil)
 
@@ -296,12 +296,13 @@ func TestHTTPResumeTaskEndpoint(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	td := t.TempDir()
 	s := New(ctx, m, td, td, td)
+	defer s.Close()
 	planner, worker := new(agent.Planner), new(agent.Worker)
 	s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
 		return planner, worker
@@ -381,12 +382,13 @@ func TestAutoAndMainAgentToolResolutionIncludesReopenTools(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	td := t.TempDir()
 	s := New(ctx, m, td, td, td)
+	defer s.Close()
 	t.Cleanup(func() { agent.ToolResolve = nil })
 
 	// Verify auto gets resume_task, set_task_goals, add_task_intent via ToolResolve.

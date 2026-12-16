@@ -34,6 +34,7 @@ const countQualifyingFindingsSQL = `WITH observations AS (
  LEFT JOIN finding_case_members m ON m.finding_id=f.id
  LEFT JOIN finding_cases c ON c.id=m.case_id
  WHERE f.task_id=$1 AND f.status<>'false_positive'
+   AND (COALESCE(f.source,'native')='native' OR f.status IN ('confirmed','resolved','fixed','risk_accepted'))
 )
 SELECT count(DISTINCT entity) FROM observations
 WHERE $2='' OR array_position(ARRAY['low','medium','high','critical'],severity)

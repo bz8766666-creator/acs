@@ -59,7 +59,13 @@ func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) 
 	for _, streaming := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stream", false: "atomic"}[streaming], func(t *testing.T) {
 			dir := t.TempDir()
-			file := filepath.Join(dir, "asset.txt")
+			// ChatAgent works each conversation inside <workDir>/sessions/<id>/;
+			// keep the fixture inside that workspace so the Read tool may open it.
+			workspace := filepath.Join(dir, "sessions", "conv-987654")
+			if err := os.MkdirAll(workspace, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(workspace, "asset.txt")
 			if err := os.WriteFile(file, []byte("controlled-homepage-result"), 0600); err != nil {
 				t.Fatal(err)
 			}

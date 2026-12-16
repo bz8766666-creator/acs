@@ -142,6 +142,11 @@ func (s *Server) processCredentialJob(parent context.Context, item *db.Intellige
 				}
 				callCtx := llmrec.WithTaskID(ctx, strconv.FormatInt(item.TaskID, 10))
 				callCtx = llmrec.WithWorker(callCtx, db.CredentialAgentKey)
+				callCtx = llmrec.WithAgentKey(callCtx, db.CredentialAgentKey)
+				callCtx = llmrec.WithEngine(callCtx, "native")
+				if tc := agent.TaskPromptContextFrom(ctx); tc.RunID != "" {
+					callCtx = llmrec.WithRunID(callCtx, tc.RunID)
+				}
 				callCtx = transcript.WithSessionID(callCtx, "credential-"+strconv.FormatInt(item.ID, 10)+"-"+sourceHash[:12])
 				accounts, usage, err := agent.ExtractCredentials(callCtx, prov, prompt, item.Content, cfg.MaxTokens)
 				result.Model = cfg.Model

@@ -237,14 +237,15 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	boot := bootUpdateState()
 	out := map[string]any{
-		"current":     current,
-		"mode":        mode,
-		"os":          runtime.GOOS,
-		"arch":        runtime.GOARCH,
-		"has_backup":  selfupdate.HasBackup(),
-		"repo":        selfupdate.Repo,
-		"boot_notice": boot.Detail,
-		"rolled_back": boot.RolledBack,
+		"current":       current,
+		"mode":          mode,
+		"os":            runtime.GOOS,
+		"arch":          runtime.GOARCH,
+		"has_backup":    selfupdate.HasBackup(),
+		"repo":          selfupdate.Repo,
+		"boot_notice":   boot.Detail,
+		"rolled_back":   boot.RolledBack,
+		"update_signed": selfupdate.SignedUpdates(),
 	}
 	if mode == "docker" {
 		out["deploy_tag"] = strings.TrimSpace(os.Getenv("ARTEX_TAG"))

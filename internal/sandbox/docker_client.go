@@ -12,21 +12,29 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const dockerAPIVersion = "/v1.43"
+const (
+	// Docker API version negotiation: Docker 29+ no longer accepts a hard-coded
+	// 1.43 client prefix. Start at the newest version this client understands,
+	// then lower only when the daemon reports an older API version.
+	dockerClientMaxAPIVersion = "1.44"
+	dockerClientMinAPIVersion = "1.24"
+)
 
 // dockerClient is a minimal, zero-dependency Docker Engine HTTP client supporting
 // both Unix domain sockets (unix:///var/run/docker.sock) and TCP endpoints
 // (http://docker-socket-proxy:2375 or tcp://host:2375).
 type dockerClient struct {
-	scheme  string // "unix" or "tcp"
-	address string // socket path or host:port
-	token   string // optional X-Artex-Docker-Token shared secret
-	http    *http.Client
+	scheme     string // "unix" or "tcp"
+	address    string // socket path or host:port
+	token      string // optional X-Artex-Docker-Token shared secret
+	apiVersion string // without leading "v", negotiated by Ping
+	http       *http.Client
 }
 
 func newDockerClient(dockerHost, token string) (*dockerClient, error) {
@@ -34,7 +42,7 @@ func newDockerClient(dockerHost, token string) (*dockerClient, error) {
 	if raw == "" {
 		raw = "unix:///var/run/docker.sock"
 	}
-	dc := &dockerClient{token: strings.TrimSpace(token)}
+	dc := &dockerClient{token: strings.TrimSpace(token), apiVersion: dockerClientMaxAPIVersion}
 	switch {
 	case strings.HasPrefix(raw, "unix://"):
 		dc.scheme = "unix"
@@ -77,6 +85,86 @@ func (c *dockerClient) dialRaw(ctx context.Context) (net.Conn, error) {
 	return d.DialContext(ctx, "tcp", c.address)
 }
 
+func (c *dockerClient) apiVersionPath() string {
+	if c.apiVersion == "" {
+		return "/v" + dockerClientMaxAPIVersion
+	}
+	return "/v" + c.apiVersion
+}
+
+// negotiateAPIVersion asks the daemon for its API version using an unversioned
+// /_ping (works through the restricted Docker proxy) and picks the lower of
+// daemon and client capability. It is called from Ping before normal API use.
+func (c *dockerClient) negotiateAPIVersion(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/_ping", nil)
+	if err != nil {
+		return err
+	}
+	if c.token != "" {
+		req.Header.Set("X-Artex-Docker-Token", c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("negotiate docker api version: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("negotiate docker api version: %s", resp.Status)
+	}
+	daemon := strings.TrimSpace(resp.Header.Get("Api-Version"))
+	if daemon == "" {
+		return nil // legacy/minimal daemon: use the client maximum
+	}
+	chosen, err := pickDockerAPIVersion(daemon, dockerClientMaxAPIVersion)
+	if err != nil {
+		return err
+	}
+	c.apiVersion = chosen
+	return nil
+}
+
+func pickDockerAPIVersion(daemon, clientMax string) (string, error) {
+	dMaj, dMin, err := splitDockerAPIVersion(daemon)
+	if err != nil {
+		return "", fmt.Errorf("unsupported docker api version %q: %w", daemon, err)
+	}
+	cMaj, cMin, err := splitDockerAPIVersion(clientMax)
+	if err != nil {
+		return "", err
+	}
+	selected := daemon
+	if dMaj > cMaj || (dMaj == cMaj && dMin > cMin) {
+		selected = clientMax
+	}
+	sMaj, sMin, err := splitDockerAPIVersion(selected)
+	if err != nil {
+		return "", err
+	}
+	minMaj, minMin, _ := splitDockerAPIVersion(dockerClientMinAPIVersion)
+	if sMaj < minMaj || (sMaj == minMaj && sMin < minMin) {
+		return "", fmt.Errorf("docker api version %s is older than supported %s", selected, dockerClientMinAPIVersion)
+	}
+	return selected, nil
+}
+
+func splitDockerAPIVersion(v string) (int, int, error) {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	parts := strings.Split(v, ".")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("expected major.minor")
+	}
+	maj, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, err
+	}
+	min, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0, err
+	}
+	return maj, min, nil
+}
+
 func (c *dockerClient) doJSON(ctx context.Context, method, path string, reqBody, out any) (int, []byte, error) {
 	var bodyReader io.Reader
 	if reqBody != nil {
@@ -86,7 +174,7 @@ func (c *dockerClient) doJSON(ctx context.Context, method, path string, reqBody,
 		}
 		bodyReader = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+dockerAPIVersion+path, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+c.apiVersionPath()+path, bodyReader)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -144,6 +232,9 @@ func isDockerNotModified(err error) bool {
 }
 
 func (c *dockerClient) Ping(ctx context.Context) error {
+	if err := c.negotiateAPIVersion(ctx); err != nil {
+		return err
+	}
 	_, _, err := c.doJSON(ctx, http.MethodGet, "/_ping", nil, nil)
 	return err
 }
@@ -439,7 +530,7 @@ func (c *dockerClient) ExecStartStream(ctx context.Context, execID string) (*hij
 	}
 	reqStr := fmt.Sprintf(
 		"POST %s/exec/%s/start HTTP/1.1\r\nHost: docker\r\n%sConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
-		dockerAPIVersion, url.PathEscape(execID), authHeader, len(body), body,
+		c.apiVersionPath(), url.PathEscape(execID), authHeader, len(body), body,
 	)
 	if _, err := io.WriteString(conn, reqStr); err != nil {
 		conn.Close()

@@ -28,6 +28,13 @@ const (
 	APIScopeTaskControl = "task:control"
 )
 
+// Token kinds. agent_run tokens are internal, short-lived, task-bound tokens
+// issued by ARTEX itself; they are never creatable through the public admin API.
+const (
+	APITokenKindAPI      = "api"
+	APITokenKindAgentRun = "agent_run"
+)
+
 const (
 	// APITokenPrefix makes a leaked token recognisable to secret scanners.
 	APITokenPrefix       = "artex_mcp_"
@@ -57,6 +64,24 @@ type APIToken struct {
 	LastUsedAt      *time.Time `json:"last_used_at"`
 	RevokedAt       *time.Time `json:"revoked_at"`
 	CreatedAt       time.Time  `json:"created_at"`
+	Kind            string     `json:"kind"`
+	AgentKey        string     `json:"agent_key,omitempty"`
+	TaskID          int64      `json:"task_id,omitempty"`
+	RunID           string     `json:"run_id,omitempty"`
+}
+
+// IsAgentRun reports whether this is an internal run-scoped token.
+func (t *APIToken) IsAgentRun() bool {
+	return t != nil && t.Kind == APITokenKindAgentRun
+}
+
+// AllowsTask enforces the token's task binding. An unbound token may address
+// any task allowed by its company scope; a task-scoped token only its own task.
+func (t *APIToken) AllowsTask(taskID int64) bool {
+	if t == nil {
+		return false
+	}
+	return t.TaskID == 0 || t.TaskID == taskID
 }
 
 // Usable reports whether the token may authenticate at the given time.
@@ -85,6 +110,10 @@ type APITokenInput struct {
 	MaxActiveTasks  int
 	MaxTasksPerHour int
 	ExpiresAt       *time.Time
+	Kind            string
+	AgentKey        string
+	TaskID          int64
+	RunID           string
 }
 
 // NormalizeAPITokenInput validates and canonicalises a token definition.
@@ -92,6 +121,36 @@ func NormalizeAPITokenInput(in APITokenInput) (APITokenInput, error) {
 	in.Name = strings.Join(strings.Fields(in.Name), " ")
 	if in.Name == "" {
 		return in, fmt.Errorf("%w: 名称不能为空", ErrAPITokenInvalid)
+	}
+	in.Kind = strings.ToLower(strings.TrimSpace(in.Kind))
+	if in.Kind == "" {
+		in.Kind = APITokenKindAPI
+	}
+	if in.Kind != APITokenKindAPI && in.Kind != APITokenKindAgentRun {
+		return in, fmt.Errorf("%w: 未知的令牌类型 %q", ErrAPITokenInvalid, in.Kind)
+	}
+	in.AgentKey = strings.TrimSpace(in.AgentKey)
+	in.RunID = strings.TrimSpace(in.RunID)
+	if in.Kind == APITokenKindAgentRun {
+		if in.AgentKey == "" {
+			return in, fmt.Errorf("%w: agent_run 令牌必须绑定 agent_key", ErrAPITokenInvalid)
+		}
+		if in.TaskID <= 0 {
+			return in, fmt.Errorf("%w: agent_run 令牌必须绑定 task_id", ErrAPITokenInvalid)
+		}
+		if in.Kind == APITokenKindAgentRun {
+			for _, s := range in.Scopes {
+				if strings.TrimSpace(s) == APIScopeTaskCreate {
+					return in, fmt.Errorf("%w: agent_run 令牌不可携带 task:create 权限", ErrAPITokenInvalid)
+				}
+			}
+		}
+	} else {
+		in.AgentKey = ""
+		in.RunID = ""
+		if in.TaskID < 0 {
+			return in, fmt.Errorf("%w: task_id 无效", ErrAPITokenInvalid)
+		}
 	}
 	if utf8.RuneCountInString(in.Name) > MaxAPITokenNameRunes {
 		return in, fmt.Errorf("%w: 名称最多 %d 个字符", ErrAPITokenInvalid, MaxAPITokenNameRunes)
@@ -155,17 +214,23 @@ func NewAPITokenPlaintext() (string, error) {
 }
 
 const apiTokenCols = `id, name, token_prefix, scopes, company_ids, max_active_tasks,
-       max_tasks_per_hour, expires_at, last_used_at, revoked_at, created_at`
+       max_tasks_per_hour, expires_at, last_used_at, revoked_at, created_at,
+       kind, agent_key, task_id, run_id`
 
 func scanAPIToken(row interface{ Scan(...any) error }) (*APIToken, error) {
 	var (
 		t                         APIToken
 		scopes, companies         []byte
 		expires, lastUsed, revoke sql.NullTime
+		taskID                    sql.NullInt64
 	)
 	if err := row.Scan(&t.ID, &t.Name, &t.Prefix, &scopes, &companies, &t.MaxActiveTasks,
-		&t.MaxTasksPerHour, &expires, &lastUsed, &revoke, &t.CreatedAt); err != nil {
+		&t.MaxTasksPerHour, &expires, &lastUsed, &revoke, &t.CreatedAt,
+		&t.Kind, &t.AgentKey, &taskID, &t.RunID); err != nil {
 		return nil, err
+	}
+	if taskID.Valid {
+		t.TaskID = taskID.Int64
 	}
 	if err := json.Unmarshal(scopes, &t.Scopes); err != nil {
 		return nil, err
@@ -207,15 +272,44 @@ func (d *DB) CreateAPIToken(in APITokenInput) (*APIToken, string, error) {
 	if in.ExpiresAt != nil {
 		expires = *in.ExpiresAt
 	}
+	var taskID any
+	if in.TaskID > 0 {
+		taskID = in.TaskID
+	}
 	t, err := scanAPIToken(d.QueryRow(`
-INSERT INTO api_tokens(name, token_hash, token_prefix, scopes, company_ids, max_active_tasks, max_tasks_per_hour, expires_at)
-VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8)
+INSERT INTO api_tokens(name, token_hash, token_prefix, scopes, company_ids, max_active_tasks, max_tasks_per_hour, expires_at, kind, agent_key, task_id, run_id)
+VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8,$9,$10,$11,$12)
 RETURNING `+apiTokenCols, in.Name, HashAPIToken(plaintext), plaintext[:len(APITokenPrefix)+6],
-		string(scopes), string(companies), in.MaxActiveTasks, in.MaxTasksPerHour, expires))
+		string(scopes), string(companies), in.MaxActiveTasks, in.MaxTasksPerHour, expires, in.Kind, in.AgentKey, taskID, in.RunID))
 	if err != nil {
 		return nil, "", err
 	}
 	return t, plaintext, nil
+}
+
+// CreateAgentRunToken mints a short-lived, task-bound internal token. It is not
+// exposed through the public admin API; runtimes (Claude CLI/Strix in later
+// phases) call it from inside ARTEX. TTL is clamped to (0, 1h], defaulting to 15m.
+func (d *DB) CreateAgentRunToken(agentKey string, taskID int64, runID string, scopes []string, ttl time.Duration) (*APIToken, string, error) {
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+	if ttl > time.Hour {
+		ttl = time.Hour
+	}
+	if len(scopes) == 0 {
+		scopes = []string{APIScopeRead, APIScopeTaskControl}
+	}
+	expires := time.Now().Add(ttl)
+	name := "agent-run:" + strings.TrimSpace(agentKey) + ":" + runID
+	if len([]rune(name)) > MaxAPITokenNameRunes {
+		name = string([]rune(name)[:MaxAPITokenNameRunes])
+	}
+	in := APITokenInput{
+		Name: name, Scopes: scopes, Kind: APITokenKindAgentRun,
+		AgentKey: agentKey, TaskID: taskID, RunID: runID, ExpiresAt: &expires,
+	}
+	return d.CreateAPIToken(in)
 }
 
 // ListAPITokens returns every token, newest first.
@@ -322,15 +416,22 @@ type MCPAuditEntry struct {
 	RemoteAddr string    `json:"remote_addr"`
 	DurationMS int64     `json:"duration_ms"`
 	CreatedAt  time.Time `json:"created_at"`
+	AgentKey   string    `json:"agent_key,omitempty"`
+	RunID      string    `json:"run_id,omitempty"`
+	TaskID     int64     `json:"task_id,omitempty"`
 }
 
 // InsertMCPAudit appends an audit row and trims rows beyond the retention bound.
 func (d *DB) InsertMCPAudit(e MCPAuditEntry) error {
 	var id int64
+	var taskID any
+	if e.TaskID > 0 {
+		taskID = e.TaskID
+	}
 	if err := d.QueryRow(`
-INSERT INTO mcp_audit_log(token_id, token_name, tool, args, ok, result, remote_addr, duration_ms)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		e.TokenID, e.TokenName, e.Tool, e.Args, e.OK, e.Result, e.RemoteAddr, e.DurationMS).Scan(&id); err != nil {
+INSERT INTO mcp_audit_log(token_id, token_name, tool, args, ok, result, remote_addr, duration_ms, agent_key, run_id, task_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+		e.TokenID, e.TokenName, e.Tool, e.Args, e.OK, e.Result, e.RemoteAddr, e.DurationMS, e.AgentKey, e.RunID, taskID).Scan(&id); err != nil {
 		return err
 	}
 	_, err := d.Exec(`DELETE FROM mcp_audit_log WHERE id <= $1`, id-mcpAuditKeep)
@@ -343,7 +444,7 @@ func (d *DB) ListMCPAudit(tokenID int64, limit int) ([]MCPAuditEntry, error) {
 		limit = 100
 	}
 	rows, err := d.Query(`
-SELECT id, token_id, token_name, tool, args, ok, result, remote_addr, duration_ms, created_at
+SELECT id, token_id, token_name, tool, args, ok, result, remote_addr, duration_ms, created_at, agent_key, run_id, task_id
 FROM mcp_audit_log WHERE ($1 = 0 OR token_id = $1) ORDER BY id DESC LIMIT $2`, tokenID, limit)
 	if err != nil {
 		return nil, err
@@ -352,8 +453,12 @@ FROM mcp_audit_log WHERE ($1 = 0 OR token_id = $1) ORDER BY id DESC LIMIT $2`, t
 	out := []MCPAuditEntry{}
 	for rows.Next() {
 		var e MCPAuditEntry
-		if err := rows.Scan(&e.ID, &e.TokenID, &e.TokenName, &e.Tool, &e.Args, &e.OK, &e.Result, &e.RemoteAddr, &e.DurationMS, &e.CreatedAt); err != nil {
+		var taskID sql.NullInt64
+		if err := rows.Scan(&e.ID, &e.TokenID, &e.TokenName, &e.Tool, &e.Args, &e.OK, &e.Result, &e.RemoteAddr, &e.DurationMS, &e.CreatedAt, &e.AgentKey, &e.RunID, &taskID); err != nil {
 			return nil, err
+		}
+		if taskID.Valid {
+			e.TaskID = taskID.Int64
 		}
 		out = append(out, e)
 	}

@@ -1,0 +1,19 @@
+--- a/strix/runtime/docker_client.py
++++ b/strix/runtime/docker_client.py
+@@ -256,8 +256,14 @@
+             if cap not in cap_add:
+                 cap_add.append(cap)
+ 
+-        extra_hosts = create_kwargs.setdefault("extra_hosts", {})
+-        extra_hosts["host.docker.internal"] = "host-gateway"
++        if os.environ.get("STRIX_ALLOW_HOST_GATEWAY", "").strip().lower() in (
++            "1",
++            "true",
++            "yes",
++            "on",
++        ):
++            extra_hosts = create_kwargs.setdefault("extra_hosts", {})
++            extra_hosts["host.docker.internal"] = "host-gateway"
+ 
+         _apply_sandbox_network(create_kwargs)
+         _apply_sandbox_devices(create_kwargs)

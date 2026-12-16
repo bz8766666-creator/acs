@@ -62,7 +62,8 @@ func TestWorkerHotResizeDrainsBeforeReusingSlot(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
+	setTestRuntimeResolver(t, m.pg)
 	task, err := m.CreateTask("resize workers", "fixture", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +182,7 @@ func TestWorkerHotResizeTaskOverrideAndGlobalDefault(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	oldPools, _, _ := m.pg.GetSetting(settingWorkerPools)
 	oldWorkers, _, _ := m.pg.GetSetting(settingWorkers)
 	defer m.pg.SetSetting(settingWorkerPools, oldPools)

@@ -19,7 +19,7 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	task, err := m.CreateTask("remark test description", "original goal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -41,8 +41,9 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 	}
 	originalLifecycle := task.lifecycleSnapshot()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	defer s.Close()
+	defer cancel()
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)

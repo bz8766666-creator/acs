@@ -74,7 +74,7 @@ func TestNoResultCheckpointAndRevival(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	for _, tc := range []struct {
 		name, severity string
 		wantStop       bool
@@ -164,7 +164,7 @@ func TestNoResultCoordinatorStopsAndReleasesMarker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	task, err := m.CreateTaskWithOptions("coordinator stop", "goal", db.TaskCreateOptions{NoResultSeconds: 60})
 	if err != nil {
 		t.Fatal(err)

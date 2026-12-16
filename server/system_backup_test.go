@@ -249,7 +249,7 @@ func TestBackupRestoreRejectsForeignPackage(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	s := &Server{m: m}
 	w := httptest.NewRecorder()
 	s.backupRestore(w, httptest.NewRequest("POST", "/api/system/backup/restore", strings.NewReader("not a backup")))

@@ -71,6 +71,14 @@ func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
 	return "", ""
 }
 
+// TaskIDFromContext returns the numeric task ID carried by the worker/planner
+// context, or 0 when the call is not task-bound.
+func TaskIDFromContext(ctx context.Context) int64 {
+	id, _ := taskInfoFromCtx(ctx)
+	n, _ := strconv.ParseInt(id, 10, 64)
+	return n
+}
+
 func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
 	f, _ := ctx.Value(taskEmitCtxKey).(func(db.Activity))
 	return f
@@ -144,6 +152,13 @@ var defaultEnabledTools = []string{
 	"Bash", "WebFetch", "web_search",
 	"shell_open", "shell_send",
 	"Write", "Edit", "MultiEdit",
+	// Auto's platform-management tools are approval-gated by default (see
+	// server.platformToolApprovalRule). They create persisted execution surfaces
+	// (custom shell/HTTP tools, MCP servers) or delete global assets.
+	"create_skill", "update_skill_file",
+	"create_custom_tool", "update_custom_tool",
+	"create_mcp", "update_mcp",
+	"delete_assets_by_host",
 }
 
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on

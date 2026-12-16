@@ -2970,5 +2970,12 @@
   "punctuation.f114611cd6": ["：", ": "],
   "punctuation.d6a4e79b56": ["？", "?"],
   "punctuation.5432cbf694": ["JSON（.json）", "JSON(.json)"],
-  "punctuation.b269e4a091": ["「", "“"]
+  "punctuation.b269e4a091": ["「", "“"],
+  "screen.dd584275e1be216f": ["输入价 (USD/1M)", "Input price (USD/1M)"],
+  "screen.94d73e14aed9f519": ["输出价 (USD/1M)", "Output price (USD/1M)"],
+  "screen.1d8d6224bf7b3285": ["缓存输入价 (USD/1M)", "Cached input price (USD/1M)"],
+  "screen.233001371ef967af": ["价格用于统一成本账本；0 表示未配置，该成分的 USD 记为 0。历史调用会保存下单时的价格快照。", "Prices feed the unified cost ledger; 0 means unconfigured and that component is recorded as 0 USD. Historical calls keep the price snapshot captured when the order was placed."],
+  "screen.add2d16015855f6c": ["native（原生）", "native (built-in)"],
+  "screen.f4833e2e3d1a4a7e": ["claudecode（Claude CLI runner，仅 Anthropic Profile）", "claudecode (Claude CLI runner, Anthropic profiles only)"],
+  "screen.c56797292e95c86c": ["工具策略（JSON: allow / deny，支持 * 后缀）", "Tool policy (JSON: allow / deny, * suffix supported)"]
 }

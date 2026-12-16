@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"sort"
+	"strings"
+
+	"github.com/Autumn-27/artex/internal/secretbox"
 )
 
 // Settings is a tiny key-value store for global app config the UI toggles at
@@ -18,6 +21,12 @@ func (d *DB) GetSetting(key string) (value string, ok bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
+	if isSensitiveSettingKey(key) {
+		value, err = secretbox.DecryptString(value)
+		if err != nil {
+			return "", false, err
+		}
+	}
 	return value, true, nil
 }
 
@@ -28,6 +37,13 @@ func (d *DB) SetSetting(key, value string) error {
 
 // SetSettingContext upserts a setting and respects cancellation or a deadline.
 func (d *DB) SetSettingContext(ctx context.Context, key, value string) error {
+	if isSensitiveSettingKey(key) {
+		encrypted, err := secretbox.EncryptString(value)
+		if err != nil {
+			return err
+		}
+		value = encrypted
+	}
 	_, err := d.ExecContext(ctx, `
 INSERT INTO settings(key, value) VALUES ($1, $2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value)
@@ -51,9 +67,17 @@ func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) er
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
+		value := values[key]
+		if isSensitiveSettingKey(key) {
+			encrypted, err := secretbox.EncryptString(value)
+			if err != nil {
+				return err
+			}
+			value = encrypted
+		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, values[key]); err != nil {
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value); err != nil {
 			return err
 		}
 	}
@@ -93,4 +117,18 @@ func (d *DB) SetBool(key string, val bool) error {
 		return d.SetSetting(key, "true")
 	}
 	return d.SetSetting(key, "false")
+}
+
+// isSensitiveSettingKey identifies settings whose value may contain credentials
+// or proxy URLs with embedded credentials. Boolean/non-secret settings stay
+// plaintext because some queries compare them directly in SQL.
+func isSensitiveSettingKey(key string) bool {
+	switch key {
+	case "brave_search_api_key", "tavily_search_api_key", "deepseek_search_api_key",
+		"web_search_proxy", "global_proxy", "proxy_pool", "container_proxy_routes",
+		"update.network":
+		return true
+	}
+	// Future *_api_key / *_proxy settings default to encrypted rather than leaking.
+	return strings.HasSuffix(key, "_api_key") || strings.HasSuffix(key, "_proxy")
 }

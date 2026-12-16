@@ -19,7 +19,8 @@ func TestWorkerPoolProfileHotReload(t *testing.T) {
 			if err != nil {
 				t.Skipf("postgres unavailable: %v", err)
 			}
-			defer m.Close()
+			t.Cleanup(func() { _ = m.Close() })
+			setTestRuntimeResolver(t, m.pg)
 			oldPools, poolsSet, err := m.pg.GetSetting(settingWorkerPools)
 			if err != nil {
 				t.Fatal(err)

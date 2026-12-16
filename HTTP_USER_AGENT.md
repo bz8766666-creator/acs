@@ -81,7 +81,9 @@ python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
 
 以上专项回归、Go race 检查及 Python 3 项测试均通过。池扩展后的回归还检查恰好 20 个不重复样本、逐项选择以及 Go 与两个 Python 模板的样本一致性。
 
-2026-11-11 使用项目提供的本地 PostgreSQL，在新建的独立测试库中执行了 `go test ./... -count=1 -p 1 -timeout 180s`，测试库用后删除。完整套件未全部通过：
+2026-11-11 历史基线（下列失败已在 2026-12-16 T6.1 修复）：使用项目提供的本地 PostgreSQL，在新建的独立测试库中执行了 `go test ./... -count=1 -p 1 -timeout 180s`，测试库用后删除。当时完整套件未全部通过：
 
 - `agent` 的 `TestGraphOverviewExpandsAssociatedCompanyScope`、`TestCaptureApprovalLifecycle` 和 `db` 的 `TestInterceptApprovalFilters`、`TestSideTaskArchiveVersions` 失败；在原提交 `17c2fc5` 的独立副本和另一新建测试库中复现了相同失败。
 - `server` 首次运行有 3 个用例在临时目录清理阶段报 `directory not empty`，涉及 `TestInheritedActivityDetailAndRelationDeletion`、`TestTaskMetadataPatchReturnsRenameAndPin`、`TestTaskMetadataPatchGlobalAssetSharing`，不是 UA 断言失败。再次在新建隔离库中运行完整 `server` 套件时这 3 项通过，但 `TestCoreTaskLifecyclePG` 报 `expected goal nodes seeded, got 0`。原提交的完整 `server` 套件通过；修改后完整 `server` 套件仍未获得全绿结果。
+
+2026-12-16 T6.1 收敛：上述 `agent`/`db`/`server` 失败已修复。CI 将 `server` 包与其余 Go 包放在两个独立且全新的 PostgreSQL 任务中运行（`server.New` 会恢复持久化任务，隔离可避免其他包的遗留任务夹具污染 server 测试），本地已分别验证两者通过；前端 17 个测试文件（138 项）、技能脚本 Python 测试、部署/升级/回滚脚本测试、`go vet`、`govulncheck`、Trivy 依赖扫描与 npm audit 也通过。验证边界、依赖/镜像扫描配置及升级矩阵见 [docs/UPGRADE-MATRIX.md](docs/UPGRADE-MATRIX.md) 与 `docs/ARCHITECTURE.md` §12.21。

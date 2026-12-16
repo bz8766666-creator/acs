@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
@@ -29,7 +30,9 @@ const judgeWorkerLane = "judge"
 // chatGuard returns a guard wired with the manager's interceptor, used for chat
 // conversations. Called once per applyLLM so a new LLM config always gets a fresh guard.
 func (s *Server) chatGuard() *guard.Guard {
-	return guard.NewWithInterceptor(s.m.interceptor)
+	g := guard.NewWithInterceptor(s.m.interceptor)
+	g.SetTargetScopeChecker(s.checkTargetScope)
+	return g
 }
 
 // wireInterceptReviewer installs the LLM fallback judge into the interceptor. The
@@ -55,6 +58,11 @@ func (s *Server) wireInterceptReviewer() {
 				return intercept.Decision{ProfileID: profileID}, fmt.Errorf("Jev 判定模型未设置 API Key")
 			}
 			ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
+			ctx = llmrec.WithAgentKey(ctx, judgeWorkerLane)
+			ctx = llmrec.WithEngine(ctx, "native")
+			if tc := agent.TaskPromptContextFrom(ctx); tc.RunID != "" {
+				ctx = llmrec.WithRunID(ctx, tc.RunID)
+			}
 			started := time.Now()
 			decision, usage, reviewErr := (jev.Config{
 				BaseURL: profile.BaseURL, APIKey: profile.APIKey, Model: profile.Model, Proxy: profile.Proxy,
@@ -69,6 +77,11 @@ func (s *Server) wireInterceptReviewer() {
 		// Tag this call's usage as the "judge" lane so the config page can report
 		// how much the fallback approval has spent, separate from model profiles.
 		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
+		ctx = llmrec.WithAgentKey(ctx, judgeWorkerLane)
+		ctx = llmrec.WithEngine(ctx, "native")
+		if tc := agent.TaskPromptContextFrom(ctx); tc.RunID != "" {
+			ctx = llmrec.WithRunID(ctx, tc.RunID)
+		}
 		text, err := reviewCompletion(ctx, prov, prompt, input)
 		if err != nil {
 			return intercept.Decision{ProfileID: profileID}, err
@@ -93,15 +106,25 @@ func (s *Server) recordJevJudgeUsage(ctx context.Context, profile *db.LLMProfile
 	if model == "" {
 		model = jev.DefaultModel
 	}
+	usd, priceSource := llmrec.Cost(usage.InputTokens, usage.OutputTokens, 0, profile.InputCostPerMTok, profile.OutputCostPerMTok, profile.CachedInputCostPerMTok)
 	if err := s.m.PG().InsertLLMUsage(&db.LLMUsage{
-		TaskID:       llmrec.TaskIDFrom(ctx),
-		Worker:       judgeWorkerLane,
-		Model:        model,
-		ProfileName:  profile.Name,
-		LatencyMs:    int(time.Since(started).Milliseconds()),
-		InputTokens:  usage.InputTokens,
-		OutputTokens: usage.OutputTokens,
-		Status:       status,
+		TaskID:                 llmrec.TaskIDFrom(ctx),
+		Worker:                 judgeWorkerLane,
+		Model:                  model,
+		ProfileName:            profile.Name,
+		LatencyMs:              int(time.Since(started).Milliseconds()),
+		InputTokens:            usage.InputTokens,
+		OutputTokens:           usage.OutputTokens,
+		Status:                 status,
+		USD:                    usd,
+		ProfileID:              profile.ID,
+		AgentKey:               judgeWorkerLane,
+		RunID:                  llmrec.RunIDFrom(ctx),
+		Engine:                 llmrec.EngineFrom(ctx),
+		PriceSource:            priceSource,
+		InputCostPerMTok:       profile.InputCostPerMTok,
+		OutputCostPerMTok:      profile.OutputCostPerMTok,
+		CachedInputCostPerMTok: profile.CachedInputCostPerMTok,
 	}); err != nil {
 		log.Printf("[llmusage] Jev judge insert: %v", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/secretbox"
 	"github.com/Autumn-27/artex/notify"
 )
 
@@ -85,6 +86,11 @@ func scanNotificationChannel(sc interface{ Scan(...any) error }) (*NotificationC
 	if err := sc.Scan(&c.ID, &c.Name, &c.Kind, &enabled, &c.Config, &c.Mode, &c.Filter, &c.RatePerMin, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return nil, err
 	}
+	decrypted, err := secretbox.DecryptJSON(c.Config)
+	if err != nil {
+		return nil, err
+	}
+	c.Config = decrypted
 	c.Enabled = &enabled
 	return &c, nil
 }
@@ -147,18 +153,22 @@ func (d *DB) SaveNotificationChannel(ctx context.Context, c *NotificationChannel
 		c.Filter = json.RawMessage(`{}`)
 	}
 	enabled := c.IsEnabled()
+	encryptedConfig, err := secretbox.EncryptJSON(c.Config)
+	if err != nil {
+		return 0, err
+	}
 
 	if c.ID == 0 {
 		var id int64
 		err := d.QueryRowContext(ctx, `INSERT INTO notification_channels(name,kind,enabled,config,mode,filter,rate_per_min)
 VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-			c.Name, c.Kind, enabled, string(c.Config), c.Mode, string(c.Filter), c.RatePerMin).Scan(&id)
+			c.Name, c.Kind, enabled, string(encryptedConfig), c.Mode, string(c.Filter), c.RatePerMin).Scan(&id)
 		return id, err
 	}
 	res, err := d.ExecContext(ctx, `UPDATE notification_channels
 SET name=$2, kind=$3, enabled=$4, config=$5, mode=$6, filter=$7, rate_per_min=$8
 WHERE id=$1`,
-		c.ID, c.Name, c.Kind, enabled, string(c.Config), c.Mode, string(c.Filter), c.RatePerMin)
+		c.ID, c.Name, c.Kind, enabled, string(encryptedConfig), c.Mode, string(c.Filter), c.RatePerMin)
 	if err != nil {
 		return 0, err
 	}
@@ -374,6 +384,11 @@ FROM notification_channels WHERE enabled ORDER BY id`)
 		if err := rows.Scan(&c.ID, &c.Name, &c.Kind, &c.Config, &c.Mode, &c.Filter, &c.RatePerMin); err != nil {
 			return nil, err
 		}
+		decrypted, err := secretbox.DecryptJSON(c.Config)
+		if err != nil {
+			return nil, err
+		}
+		c.Config = decrypted
 		out = append(out, &c)
 	}
 	return out, rows.Err()
@@ -485,10 +500,11 @@ func SetFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status string
 		vulnclass, name, severity, summary string
 		taskID                             sql.NullInt64
 		assetIDs                           []byte
+		source                             string
 	)
-	scanErr := tx.QueryRowContext(ctx, `SELECT vulnclass, name, severity, summary, task_id, asset_ids, status
+	scanErr := tx.QueryRowContext(ctx, `SELECT vulnclass, name, severity, summary, task_id, asset_ids, status, COALESCE(source,'native')
 FROM findings WHERE id=$1 FOR UPDATE`, id).
-		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from)
+		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from, &source)
 	if scanErr == sql.ErrNoRows {
 		return "", false, false, false, nil
 	}
@@ -496,6 +512,9 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 		return "", false, false, false, scanErr
 	}
 	found = true
+	if err := ValidateFindingStatusTransition(from, status, source); err != nil {
+		return from, true, false, false, err
+	}
 	if from == status {
 		// 状态没有真的变化就不登记事件：重复提交同一个值、幂等重放都不该
 		// 产生推送噪音。

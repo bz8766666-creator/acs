@@ -29,7 +29,12 @@ func (s *Server) initSandbox() {
 	cfg := sandbox.ConfigFromEnv(s.dataDir, caCert)
 	mgr, err := sandbox.New(cfg)
 	if err != nil {
-		log.Printf("[sandbox] init failed (falling back to local): %v", err)
+		if cfg.Mode == sandbox.ModeDocker {
+			// Fail closed: an explicit/default Docker deployment must never
+			// silently fall back to host execution when Docker is unavailable.
+			log.Fatalf("[sandbox] docker mode init failed (fail-closed): %v", err)
+		}
+		log.Printf("[sandbox] local mode init failed: %v", err)
 		cfg.Mode = sandbox.ModeLocal
 		mgr, _ = sandbox.New(cfg)
 	}
@@ -56,6 +61,7 @@ func (s *Server) initSandbox() {
 	s.initProxyRoutesAndGateway()
 	if s.m.traffic != nil {
 		s.m.traffic.SetTaskBlacklistChecker(s.checkTaskEgressBlacklist)
+		s.m.traffic.SetTaskScopeChecker(s.taskScopeEgress)
 	}
 	s.startEmbeddedTransparentGatewayIfConfigured()
 	if !mgr.Enabled() {
@@ -405,6 +411,7 @@ func (s *Server) pruneSandboxContainers(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, 200, map[string]any{"removed": removed})
 }
+
 // GET /api/sandbox/containers/{scope}/{id}
 func (s *Server) getSandboxContainer(w http.ResponseWriter, r *http.Request) {
 	target := sandbox.Target{Scope: sandbox.Scope(r.PathValue("scope")), OwnerID: r.PathValue("id")}

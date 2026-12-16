@@ -18,14 +18,14 @@ type GatewaySSRFPolicy struct {
 
 // GatewayContainerRoute describes one per-owner upstream proxy override.
 type GatewayContainerRoute struct {
-	Scope         string `json:"scope"`
-	OwnerID       string `json:"owner_id"`
-	Mode          string `json:"mode"` // inherit, direct, pool, proxy
-	ProxyPoolID   string `json:"proxy_pool_id,omitempty"`
-	ProxyURL      string `json:"proxy_url,omitempty"`
-	EffectiveURL  string `json:"effective_url,omitempty"` // resolved raw URL (only in internal gateway sync)
-	Note          string `json:"note,omitempty"`
-	UpdatedAt     string `json:"updated_at,omitempty"`
+	Scope        string `json:"scope"`
+	OwnerID      string `json:"owner_id"`
+	Mode         string `json:"mode"` // inherit, direct, pool, proxy
+	ProxyPoolID  string `json:"proxy_pool_id,omitempty"`
+	ProxyURL     string `json:"proxy_url,omitempty"`
+	EffectiveURL string `json:"effective_url,omitempty"` // resolved raw URL (only in internal gateway sync)
+	Note         string `json:"note,omitempty"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
 }
 
 // GatewayPolicySnapshot is returned by GET /api/internal/gateway/policy so the
@@ -33,16 +33,18 @@ type GatewayContainerRoute struct {
 // blacklist, task rules, container IP attribution, and per-container proxy routing
 // as the main ARTEX control plane.
 type GatewayPolicySnapshot struct {
-	SSRF              *GatewaySSRFPolicy                 `json:"ssrf,omitempty"`
-	BlacklistRules    []EgressBlacklistRule              `json:"blacklist_rules,omitempty"`
-	TaskRules         map[string][]EgressBlacklistRule   `json:"task_rules,omitempty"`
-	ContainerIPs      map[string]SourceIdentity          `json:"container_ips,omitempty"`
-	GlobalUpstreamURL string                             `json:"global_upstream_url,omitempty"`
-	ContainerRoutes   map[string]GatewayContainerRoute   `json:"container_routes,omitempty"` // key: "scope:owner_id"
-	PassthroughHosts  []string                           `json:"passthrough_hosts,omitempty"`
-	UDPPolicy         string                             `json:"udp_policy"`
-	DNSUpstream       string                             `json:"dns_upstream,omitempty"`
-	StoreErrorTraffic bool                               `json:"store_error_traffic"`
+	SSRF              *GatewaySSRFPolicy               `json:"ssrf,omitempty"`
+	BlacklistRules    []EgressBlacklistRule            `json:"blacklist_rules,omitempty"`
+	TaskRules         map[string][]EgressBlacklistRule `json:"task_rules,omitempty"`
+	TaskScopeEnforce  bool                             `json:"task_scope_enforce,omitempty"`
+	TaskScopes        map[string]TaskScopeRule         `json:"task_scopes,omitempty"`
+	ContainerIPs      map[string]SourceIdentity        `json:"container_ips,omitempty"`
+	GlobalUpstreamURL string                           `json:"global_upstream_url,omitempty"`
+	ContainerRoutes   map[string]GatewayContainerRoute `json:"container_routes,omitempty"` // key: "scope:owner_id"
+	PassthroughHosts  []string                         `json:"passthrough_hosts,omitempty"`
+	UDPPolicy         string                           `json:"udp_policy"`
+	DNSUpstream       string                           `json:"dns_upstream,omitempty"`
+	StoreErrorTraffic bool                             `json:"store_error_traffic"`
 }
 
 // GatewayEventBatch is posted by artex-gateway to POST /api/internal/gateway/events.
@@ -56,28 +58,31 @@ type GatewayEventBatch struct {
 // RemotePolicyState holds an in-memory compiled snapshot of GatewayPolicySnapshot
 // and implements the read side of TransparentBackend for cmd/artex-gateway.
 type RemotePolicyState struct {
-	mu               sync.RWMutex
-	ssrf             *ssrfGuard
-	blacklist        *egressBlacklist
-	taskRules        map[string]*egressBlacklist
-	containerIPs     map[string]SourceIdentity
-	globalUpstream   *url.URL
-	containerRoutes  map[string]*url.URL // key -> nil (direct) or *url.URL (proxy)
-	passthroughHosts map[string]struct{}
-	udpPolicy        string
-	dnsUpstream      string
+	mu                sync.RWMutex
+	ssrf              *ssrfGuard
+	blacklist         *egressBlacklist
+	taskRules         map[string]*egressBlacklist
+	taskScopes        map[string]TaskScopeRule
+	taskScopeEnforce  bool
+	containerIPs      map[string]SourceIdentity
+	globalUpstream    *url.URL
+	containerRoutes   map[string]*url.URL // key -> nil (direct) or *url.URL (proxy)
+	passthroughHosts  map[string]struct{}
+	udpPolicy         string
+	dnsUpstream       string
 	storeErrorTraffic bool
-	dnsCache         *dnsReverseCache
-	gatewayToken     string
-	onNetFlow        func(NetFlowRecord)
-	onDNSQuery       func(DNSQueryRecord)
-	onBlockEvent     func(EgressBlockEvent)
+	dnsCache          *dnsReverseCache
+	gatewayToken      string
+	onNetFlow         func(NetFlowRecord)
+	onDNSQuery        func(DNSQueryRecord)
+	onBlockEvent      func(EgressBlockEvent)
 }
 
 // NewRemotePolicyState creates a RemotePolicyState wired to event callbacks.
 func NewRemotePolicyState(token string, onFlow func(NetFlowRecord), onDNS func(DNSQueryRecord), onBlock func(EgressBlockEvent)) *RemotePolicyState {
 	return &RemotePolicyState{
 		taskRules:        map[string]*egressBlacklist{},
+		taskScopes:       map[string]TaskScopeRule{},
 		containerIPs:     map[string]SourceIdentity{},
 		containerRoutes:  map[string]*url.URL{},
 		passthroughHosts: map[string]struct{}{},
@@ -117,6 +122,10 @@ func (s *RemotePolicyState) Apply(snap GatewayPolicySnapshot) {
 	}
 	bl := newEgressBlacklist(snap.BlacklistRules)
 
+	taskScopes := make(map[string]TaskScopeRule, len(snap.TaskScopes))
+	for tid, rule := range snap.TaskScopes {
+		taskScopes[tid] = rule
+	}
 	taskBL := make(map[string]*egressBlacklist, len(snap.TaskRules))
 	for tid, rules := range snap.TaskRules {
 		if len(rules) > 0 {
@@ -167,6 +176,8 @@ func (s *RemotePolicyState) Apply(snap GatewayPolicySnapshot) {
 	s.ssrf = ssrf
 	s.blacklist = bl
 	s.taskRules = taskBL
+	s.taskScopes = taskScopes
+	s.taskScopeEnforce = snap.TaskScopeEnforce
 	s.containerIPs = ipMap
 	s.globalUpstream = globalUp
 	s.containerRoutes = routes
@@ -212,6 +223,16 @@ func (s *RemotePolicyState) CheckOutbound(rawHost, scheme string, src SourceIden
 				RuleID:   m.RuleID,
 				Pattern:  m.Pattern,
 				Source:   m.Source,
+			}
+		}
+	}
+	if s.taskScopeEnforce && src.Scope == "task" && src.OwnerID != "" {
+		rule, ok := s.taskScopes[src.OwnerID]
+		if !ok || !rule.AllowsHost(rawHost) {
+			return &BlockDecision{
+				Reason:   "目标不在当前任务的授权测试范围（task_scope）内",
+				RuleKind: "task_scope",
+				Source:   "task_scope",
 			}
 		}
 	}

@@ -30,10 +30,22 @@ const opsecPromptBlock = `【OPSEC 准则（硬约束，仅次于授权范围和
 // Prompt-variable structs — fields mirror each agent's catalog (docs §5a) so a
 // user template referencing a catalog variable renders; referencing anything else
 // fails template execution and falls back to the built-in default.
-type PlannerVars struct{ Goal, Scope, AssetSummary, DataDir, Now string }
-type WorkerVars struct{ ProxyAddr, WorkerName, DataDir, Now string }
-type MainVars struct{ Goal, AssetSummary, FindingsSummary, DataDir, Now string }
-type GoalsVars struct{ EngagementDescription, DataDir, Now string }
+type PlannerVars struct {
+	TaskID, TaskGoal, TaskScope, RunID      string
+	Goal, Scope, AssetSummary, DataDir, Now string
+}
+type WorkerVars struct {
+	TaskID, TaskGoal, TaskScope, RunID  string
+	ProxyAddr, WorkerName, DataDir, Now string
+}
+type MainVars struct {
+	TaskID, TaskGoal, TaskScope, RunID                string
+	Goal, AssetSummary, FindingsSummary, DataDir, Now string
+}
+type GoalsVars struct {
+	TaskID, TaskGoal, TaskScope, RunID  string
+	EngagementDescription, DataDir, Now string
+}
 
 // nowStr is the server-local wall-clock string exposed as the universal {{.Now}}
 // prompt variable. renderSystem runs on every agent turn/round, so this is fresh
@@ -86,4 +98,11 @@ func renderTmpl(tmpl string, vars any) (string, error) {
 		return "", err
 	}
 	return b.String(), nil
+}
+
+func firstTaskPromptContext(tcs []TaskPromptContext) TaskPromptContext {
+	if len(tcs) > 0 {
+		return tcs[0]
+	}
+	return TaskPromptContext{}
 }

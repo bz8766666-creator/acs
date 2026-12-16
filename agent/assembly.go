@@ -37,6 +37,11 @@ type DeferredInfo struct {
 // until a user assigns a skill/MCP to the agent in the UI.
 var ToolAugment func(ctx context.Context, agentKey string) (extra []actool.CoreTool, def DeferredInfo, cleanup func())
 
+// ToolPolicyResolve applies the per-agent tools.tool_policy after ToolResolver and
+// DB tool bindings have produced the complete tool set. It also trims Deferred /
+// GlobalNames so the model is never told about a tool the policy removed.
+var ToolPolicyResolve func(ctx context.Context, agentKey string, tools []actool.CoreTool, def DeferredInfo) ([]actool.CoreTool, DeferredInfo)
+
 // AugmentTools returns base plus the agent's visible skill/MCP tools, the
 // DeferredInfo, and a cleanup func the caller must defer (closes MCP clients).
 // Built-in base tools are kept as-is — never filtered (内置工具留代码层，不做可见性过滤).
@@ -73,6 +78,9 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if agentKey == "reporter" && isFindingCaseReview(ctx) {
 		def.FindingGuidance = ""
 		def.CaseGuidance += historicalFindingReviewGuidance
+	}
+	if ToolPolicyResolve != nil {
+		out, def = ToolPolicyResolve(ctx, agentKey, out, def)
 	}
 	for i, t := range out {
 		out[i] = guardPanic(t)

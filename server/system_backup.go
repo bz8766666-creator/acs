@@ -19,6 +19,7 @@ import (
 	"time"
 
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/secretbox"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -143,17 +144,41 @@ func (s *Server) backupExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := "artex-backup-" + time.Now().Format("20060102-150405") + ".tar.zst"
+	encryptedBackup := secretbox.Enabled()
+	if encryptedBackup {
+		name += ".enc"
+	}
 	w.Header().Set("Content-Type", "application/zstd")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	if encryptedBackup {
+		w.Header().Set("X-Artex-Backup-Encrypted", "1")
+	}
 	setFileDisposition(w, "attachment", name)
 	if r.Method == http.MethodHead {
 		return
 	}
 	started := time.Now()
-	if err := s.writeBackup(r.Context(), w); err != nil {
+	var out io.Writer = w
+	var enc io.WriteCloser
+	if encryptedBackup {
+		enc, err = secretbox.NewBackupEncryptWriter(w)
+		if err != nil {
+			log.Printf("[backup] 初始化加密失败：%v", err)
+			writeProductError(w, 500, "backup_encrypt_failed", "备份加密失败", nil)
+			return
+		}
+		out = enc
+	}
+	if err := s.writeBackup(r.Context(), out); err != nil {
 		log.Printf("[backup] 导出失败：%v", err)
 		panic(http.ErrAbortHandler)
+	}
+	if enc != nil {
+		if err := enc.Close(); err != nil {
+			log.Printf("[backup] 加密收尾失败：%v", err)
+			panic(http.ErrAbortHandler)
+		}
 	}
 	log.Printf("[backup] 已导出备份 %s（%s）", name, time.Since(started).Round(time.Millisecond))
 }
@@ -476,7 +501,11 @@ func (s *Server) stageBackupUpload(ctx context.Context, body io.Reader) (*backup
 			_ = os.RemoveAll(upload)
 		}
 	}()
-	if err := extractTarZst(body, upload, backupMaxFiles); err != nil {
+	plainBody, err := secretbox.OpenBackupStream(body)
+	if err != nil {
+		return nil, "", fmt.Errorf("备份解密失败: %w", err)
+	}
+	if err := extractTarZst(plainBody, upload, backupMaxFiles); err != nil {
 		return nil, "", fmt.Errorf("解包失败: %w", err)
 	}
 	manifest, err := readBackupManifest(upload)
@@ -653,7 +682,7 @@ func restoreBackupDatabase(pending, dataDir string, manifest *backupManifest) er
 		return err
 	}
 	defer pg.Close()
-	// Created outside schema.sql; a fresh target database does not have them yet.
+	// Created outside the baseline migration; a fresh target database does not have them yet.
 	if err := pg.EnsureLLMRecordsTable(); err != nil {
 		return err
 	}

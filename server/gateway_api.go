@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,6 +112,30 @@ func (s *Server) getGatewayPolicy(w http.ResponseWriter, r *http.Request) {
 			for tid := range taskIDs {
 				if tr := s.loadTaskEgressRules(tid); len(tr) > 0 {
 					snap.TaskRules[tid] = tr
+				}
+			}
+		}
+		if s.m.pg != nil && len(taskIDs) > 0 {
+			snap.TaskScopeEnforce = true
+			snap.TaskScopes = make(map[string]traffic.TaskScopeRule, len(taskIDs))
+			for tid := range taskIDs {
+				id, err := strconv.ParseInt(tid, 10, 64)
+				if err != nil || id <= 0 {
+					snap.TaskScopes[tid] = traffic.TaskScopeRule{}
+					continue
+				}
+				rules, err := s.m.pg.TaskScopeRules(r.Context(), id)
+				if err != nil || !rules.HasScope {
+					if err != nil {
+						log.Printf("[gateway] task %s scope load failed: %v", tid, err)
+					}
+					snap.TaskScopes[tid] = traffic.TaskScopeRule{}
+					continue
+				}
+				snap.TaskScopes[tid] = traffic.TaskScopeRule{
+					Domains: append([]string(nil), rules.Domains...),
+					Hosts:   append([]string(nil), rules.Hosts...),
+					CIDRs:   append([]string(nil), rules.CIDRs...),
 				}
 			}
 		}

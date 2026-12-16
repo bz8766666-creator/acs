@@ -58,7 +58,11 @@ type Task struct {
 	ParentRef          string  `json:"parent_ref,omitempty"`     // 父任务 id(编排 spawn 记录)
 	LLMProfileID       *int64  `json:"llm_profile_id,omitempty"` // 指定运行本任务 planner/worker 的 LLM 配置;nil=用全局激活配置
 	LLMProfileIDs      []int64 `json:"llm_profile_ids,omitempty"`
+	RoutingPolicyID    *int64  `json:"routing_policy_id,omitempty"`
 	ActiveLLMProfileID *int64  `json:"active_llm_profile_id,omitempty"`
+	BudgetUSD          float64 `json:"budget_usd,omitempty"`
+	DailyBudgetUSD     float64 `json:"daily_budget_usd,omitempty"`
+	RunBudgetUSD       float64 `json:"run_budget_usd,omitempty"`
 	LLMChainRevision   int64   `json:"-"`
 	LLMFailoverState   string  `json:"llm_failover_state,omitempty"`
 	LLMFailoverReason  string  `json:"llm_failover_reason,omitempty"`
@@ -1212,6 +1216,8 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		LLMProfileID:  pt.LLMProfileID,
 		LLMProfileIDs: append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID,
+		RoutingPolicyID: cloneInt64Ptr(pt.RoutingPolicyID),
+		BudgetUSD: pt.BudgetUSD, DailyBudgetUSD: pt.DailyBudgetUSD, RunBudgetUSD: pt.RunBudgetUSD,
 		LLMChainRevision: pt.LLMChainRevision,
 		LLMFailoverState: pt.LLMFailoverState, LLMFailoverReason: pt.LLMFailoverReason,
 		SourceTaskIDs:   append([]int64(nil), pt.SourceTaskIDs...),
@@ -1277,6 +1283,7 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 		return nil, err
 	}
 	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
+	m.attachTargetScopeGuard(t)
 	m.mu.Lock()
 	m.tasks[t.ID] = t
 	m.active = t.ID
@@ -1476,6 +1483,7 @@ func (m *Manager) LoadExisting() []*Task {
 			continue
 		}
 		t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
+		m.attachTargetScopeGuard(t)
 		m.tasks[id] = t
 		loaded = append(loaded, t)
 	}
@@ -2063,6 +2071,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	}
 	return true, nil
 }
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -2115,6 +2124,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	}
 	return nil
 }
+
 // DeleteTask removes a task and optionally its related global data. Traffic has
 // no task-id column, so related exchanges are resolved by exact hosts from the
 // task's asset rows. Files are staged before the database operation; traffic is
@@ -2545,4 +2555,22 @@ func (t *Task) drainTriggers() []agent.TriggerEvent {
 	ev := t.pendingTriggers
 	t.pendingTriggers = nil
 	return ev
+}
+
+// attachTargetScopeGuard installs the task authorization gate on a task guard.
+func (m *Manager) attachTargetScopeGuard(t *Task) {
+	if t == nil || t.Guard == nil {
+		return
+	}
+	t.Guard.SetTargetScopeChecker(func(ctx context.Context, taskID int64, host string) (bool, string) {
+		if m == nil || m.pg == nil {
+			return false, "授权范围服务不可用，已拒绝目标访问"
+		}
+		allowed, reason, err := m.pg.TaskScopeAllowsHost(ctx, taskID, host)
+		if err != nil {
+			log.Printf("[scope] task=%d host=%q check failed: %v", taskID, host, err)
+			return false, "任务授权范围校验失败，已拒绝目标访问"
+		}
+		return allowed, reason
+	})
 }

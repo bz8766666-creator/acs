@@ -9,6 +9,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/agentruntime"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/traffic"
@@ -88,15 +89,16 @@ func chatWorkDirSpec(workDir string) string {
 
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.
-func chatSystem(agentKey, dataDir, workDir string) string {
-	return renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()}) + chatWorkDirSpec(workDir)
+func chatSystem(agentKey, dataDir, workDir string, tcs ...TaskPromptContext) string {
+	tc := firstTaskPromptContext(tcs)
+	return renderSystem(agentKey, DefaultAssistantPrompt, chatVars{TaskID: tc.TaskID, TaskGoal: tc.TaskGoal, TaskScope: tc.TaskScope, RunID: tc.RunID, DataDir: dataDir, Now: nowStr()}) + chatWorkDirSpec(workDir)
 }
 
 // chatVars carries the runtime variables a custom agent's prompt may reference.
 // DataDir (server data root) + Now (server wall-clock, refreshed each turn) are the
 // universal ones; any other {{.X}} fails to render and falls back to
 // DefaultAssistantPrompt.
-type chatVars struct{ DataDir, Now string }
+type chatVars struct{ TaskID, TaskGoal, TaskScope, RunID, DataDir, Now string }
 
 // Chat runs ONE turn of a conversation with the agent identified by agentKey,
 // resuming prior history keyed by sessionID. maxTurns is the per-turn agent step
@@ -108,6 +110,9 @@ type chatVars struct{ DataDir, Now string }
 // tool_use / tool_result / text / result), tagged with the agent key as the
 // worker lane.
 func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message string, maxTurns int, maxDuration time.Duration, webSearch bool, emit func(db.Activity)) (string, error) {
+	if err := ensureRuntime(agentKey); err != nil {
+		return "", err
+	}
 	// gate the global web-search opts by this agent's own flag.
 	ws := c.webSearch
 	if !webSearch {
@@ -130,6 +135,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 	_ = os.MkdirAll(sessionWorkDir, 0o755)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
+	ctx = EnsureTaskPromptContext(ctx, 0, "", nil)
 
 	// Pure assistant: DefaultTools as the base; AugmentTools layers in the key's
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
@@ -150,11 +156,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		tmpDir = ensureTmpDir(sessionWorkDir)
 		base = wrapLocalFileTools(base, sessionWorkDir, "")
 	}
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, WorkDir: sessionWorkDir, TmpDir: tmpDir})
+	ctx = WithRunInfo(ctx, RunInfo{AgentKey: agentKey, SessionID: sessionID, WorkDir: sessionWorkDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
-	system, boundary := deferredSystem(chatSystem(agentKey, displayDataDir, displayWorkDir), def)
+	tc := TaskPromptContextFrom(ctx)
+	system, boundary := deferredSystem(chatSystem(agentKey, displayDataDir, displayWorkDir, tc), def)
 	proxyAddr := c.proxyAddr
 	if c.proxyAddrFn != nil {
 		proxyAddr = c.proxyAddrFn()
@@ -179,7 +186,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		bashEnv = append(bashEnv, toolguard.TempEnvForDir(tmpDir)...)
 	}
 	opts := agentcore.Options{
-		Provider:        c.prov,
+		Provider:        withBudgetGuard(c.prov),
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           append(tools, deepSeekTools(ws)...),
@@ -229,11 +236,18 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-	text, _, err := captureRunSession(ctx, s, message, func(r db.Activity) {
-		if emit != nil {
-			r.Worker = agentKey
-			emit(r)
-		}
+	var text string
+	_, err := runWithRuntime(ctx, agentKey, agentruntime.RunRequest{
+		ConversationID: intercept.ConvIDFromContext(ctx), SessionID: sessionID, Prompt: message, WorkDir: sessionWorkDir,
+	}, func(ctx context.Context) (string, string, error) {
+		t, reason, err := captureRunSession(ctx, s, message, func(r db.Activity) {
+			if emit != nil {
+				r.Worker = agentKey
+				emit(r)
+			}
+		})
+		text = t
+		return t, string(reason), err
 	})
 	return text, err
 }

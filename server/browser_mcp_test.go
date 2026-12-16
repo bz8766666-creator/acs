@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/internal/sandbox"
 )
 
 func TestEnsureBrowserMCPArgs(t *testing.T) {

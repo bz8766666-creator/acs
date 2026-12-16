@@ -3,18 +3,23 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/Autumn-27/artex/db"
 )
 
 type taskLLMResolution struct {
-	ProfileID *int64 `json:"profile_id,omitempty"`
-	Name      string `json:"name"`
-	Format    string `json:"format"`
-	Model     string `json:"model"`
-	Source    string `json:"source"`
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
+	ProfileID       *int64 `json:"profile_id,omitempty"`
+	Name            string `json:"name"`
+	Format          string `json:"format"`
+	Model           string `json:"model"`
+	Source          string `json:"source"`
+	Available       bool   `json:"available"`
+	Reason          string `json:"reason,omitempty"`
+	RoutingPolicyID int    `json:"routing_policy_id,omitempty"`
+	RoutingTier     int    `json:"routing_tier,omitempty"`
+	RoutingCritical bool   `json:"routing_critical,omitempty"`
+	RoutingReason   string `json:"routing_reason,omitempty"`
 }
 
 func (s *Server) resolutionFromProfile(p *db.LLMProfile, source string) taskLLMResolution {
@@ -63,6 +68,27 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 				return resolved, nil
 			}
 		}
+	}
+	if t.RoutingPolicyID != nil {
+		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		policy, tier, critical, reason, _, err := s.currentRoutingSelection(taskID, 0, agentKey, *t.RoutingPolicyID, t)
+		if err != nil {
+			return taskLLMResolution{}, err
+		}
+		if tier < 0 || tier >= len(policy.Tiers) {
+			return taskLLMResolution{Source: "routing_policy", Reason: "路由策略档位为空"}, nil
+		}
+		if len(policy.Tiers[tier].ProfileIDs) == 0 {
+			return taskLLMResolution{Source: "routing_policy", Reason: "路由档位没有可用 LLM 配置"}, nil
+		}
+		p, err := s.m.pg.ProfileByID(policy.Tiers[tier].ProfileIDs[0])
+		if err != nil {
+			return taskLLMResolution{}, fmt.Errorf("load routing tier profile: %w", err)
+		}
+		resolved := s.resolutionFromProfile(p, fmt.Sprintf("routing_policy:%d:%d", policy.ID, tier))
+		resolved.RoutingPolicyID, resolved.RoutingTier = int(policy.ID), tier
+		resolved.RoutingCritical, resolved.RoutingReason = critical, reason
+		return resolved, nil
 	}
 	state := t.llmStateSnapshot()
 	if len(state.ProfileIDs) > 0 {

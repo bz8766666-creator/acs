@@ -98,8 +98,15 @@ type RuntimeOverrides struct {
 // ConfigFromEnv builds a Config from environment variables with safe defaults.
 func ConfigFromEnv(dataDir, caCertPath string) Config {
 	mode := Mode(strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_MODE"))))
-	if mode != ModeDocker {
-		mode = ModeLocal
+	switch mode {
+	case "", ModeDocker:
+		// Secure default: production must not silently execute agent Bash on the host.
+		// Deployments without Docker must opt into ARTEX_SANDBOX_MODE=local explicitly.
+		mode = ModeDocker
+	case ModeLocal:
+	default:
+		// Unknown values fail closed to Docker rather than silently disabling isolation.
+		mode = ModeDocker
 	}
 	dockerHost := strings.TrimSpace(os.Getenv("ARTEX_DOCKER_HOST"))
 	if dockerHost == "" {

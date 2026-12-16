@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "runner": "claude-runner",
+  "claude_cli_package": "@anthropic-ai/claude-code",
+  "claude_cli_version": "2.1.98",
+  "node_image": "node:22-bookworm-slim",
+  "runner_image": "ruoji6/claude-runner:latest"
+}

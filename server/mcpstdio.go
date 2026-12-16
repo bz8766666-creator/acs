@@ -15,9 +15,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
+
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/mcp"
 	"github.com/Autumn-27/norma/permission"
@@ -91,14 +93,15 @@ func (t *tailBuffer) String() string {
 // such as Playwright's browser_take_screenshot resolve relative paths inside
 // the active agent session/workspace rather than the server binary's CWD).
 type stdioMCPClient struct {
-	server  string
-	w       io.Writer
-	mu      sync.Mutex
-	nextID  int
-	pending map[int]chan stdioRPCResponse
-	closeCh chan struct{}
-	once    sync.Once
+	server      string
+	w           io.Writer
+	mu          sync.Mutex
+	nextID      int
+	pending     map[int]chan stdioRPCResponse
+	closeCh     chan struct{}
+	once        sync.Once
 	cmd         *exec.Cmd
+	procDone    chan struct{}
 	stream      *sandbox.StreamSession
 	stdin       io.Closer
 	stderr      *tailBuffer
@@ -167,14 +170,19 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 		return nil, err
 	}
 	c := &stdioMCPClient{
-		server:  server,
-		w:       stdin,
-		pending: map[int]chan stdioRPCResponse{},
-		closeCh: make(chan struct{}),
-		cmd:     cmd,
-		stdin:   stdin,
-		stderr:  stderr,
+		server:   server,
+		w:        stdin,
+		pending:  map[int]chan stdioRPCResponse{},
+		closeCh:  make(chan struct{}),
+		cmd:      cmd,
+		procDone: make(chan struct{}),
+		stdin:    stdin,
+		stderr:   stderr,
 	}
+	go func() {
+		_ = cmd.Wait()
+		close(c.procDone)
+	}()
 	go c.readLoop(stdout)
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
@@ -415,6 +423,20 @@ func (c *stdioMCPClient) call(ctx context.Context, method string, params any) (j
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-c.closeCh:
+		// The child's stdout can close before os/exec's stderr copier has
+		// drained the final bytes. Give the process waiter a short chance to
+		// complete so crash diagnostics are not lost in the error.
+		if c.procDone != nil {
+			timer := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-c.procDone:
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			}
+			timer.Stop()
+		}
 		if msg := c.stderr.String(); msg != "" {
 			return nil, fmt.Errorf("mcp: connection closed (%s)", msg)
 		}
@@ -508,7 +530,9 @@ func (c *stdioMCPClient) Close() error {
 		}
 		if c.cmd != nil && c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
-			_ = c.cmd.Wait()
+		}
+		if c.procDone != nil {
+			<-c.procDone
 		}
 		if c.releaseSlot != nil {
 			c.releaseSlot()

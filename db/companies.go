@@ -652,7 +652,7 @@ func (s *CompanyStore) RecomputeAttribution() error {
 // network-based company. Callers surface the warning and it is always logged.
 func recomputeAttributionTx(tx *sql.Tx) (string, error) {
 	// Only derived rows are cleared. Historical rows migrated without provenance
-	// are marked explicit by schema.sql, which is the non-destructive default.
+	// are marked explicit by the baseline migration default, which is non-destructive.
 	if _, err := tx.Exec(`
 UPDATE assets
 SET company_id = NULL, company_source = 'scope'

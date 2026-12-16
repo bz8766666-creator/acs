@@ -100,13 +100,33 @@ services:
       ARTEX_SANDBOX_TRANSPARENT: ${ARTEX_SANDBOX_TRANSPARENT:-true}
       ARTEX_SANDBOX_DNS: ${ARTEX_SANDBOX_DNS:-}
       ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
+      # JWT signing key lives outside the browsable data directory and is
+      # mounted from the host so container rebuilds keep sessions valid.
+      ARTEX_KEY_DIR: /app/keys
+      # T3.2 internal Strix runner (not published; same strix-internal network)
+      STRIX_RUNNER_URL: ${STRIX_RUNNER_URL:-http://strix-runner:8790/mcp}
+      STRIX_RUNNER_TOKEN: ${STRIX_RUNNER_TOKEN:-}
+      # T4.2 internal Claude CLI runner (claude-internal only)
+      CLAUDE_RUNNER_URL: ${CLAUDE_RUNNER_URL:-http://claude-runner:8791/mcp}
+      CLAUDE_RUNNER_TOKEN: ${CLAUDE_RUNNER_TOKEN:-}
+      # URL the claude-runner container uses to reach ARTEX /mcp (short-lived run token)
+      ARTEX_MCP_URL: ${ARTEX_MCP_URL:-http://artex:8787/mcp}
+      # T5.1 read-only Cairn snapshot sidecar (internal only; T5.2 importer uses it)
+      CAIRN_SIDECAR_URL: ${CAIRN_SIDECAR_URL:-http://cairn-sidecar:8792}
+      CAIRN_SIDECAR_TOKEN: ${CAIRN_SIDECAR_TOKEN:-}
     ports:
       - "8787:8787"
-      - "8788:8788"
+      # Recording proxy must be reachable by the sandbox bridge gateway and by
+      # the host-local transparent gateway, but must not be published on the
+      # server's public interfaces.
+      - "127.0.0.1:8788:8788"
+      - "${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}:8788:8788"
     volumes:
-      # 把数据目录（含 jwt.key、SQLite 等）绑定到项目根目录的 data/，
+      # 把数据目录（任务/证据/SQLite 等）绑定到项目根目录的 data/，
       # 方便在宿主机直接查看/备份，容器重建也不丢。
       - ./data:/app/data
+      # JWT 签名密钥独立挂载；不要放在可浏览的 data/ 工作区里。
+      - ./keys:/app/keys
       # 把项目根目录的 skills 挂进容器（覆盖镜像内置的 /app/skills）；
       # 改 skill 无需重建镜像，容器读的就是宿主机这份。
       - ./skills:/app/skills
@@ -115,6 +135,12 @@ services:
       # 直接接入 artex-sandbox 二层网段以消除网桥 SNAT，让抓包代理拿到真实沙箱容器源 IP（#218）。
       # 需配合 scripts/artex-sandbox-firewall.sh 仅放行沙箱网桥到本容器 :8788，并阻断 :8787 管理口。
       - artex-sandbox
+      # T3.2: only the Strix MCP endpoint is reachable here; no sandbox network.
+      - strix-internal
+      # T4.2: internal address for the Claude runner's ARTEX MCP gateway.
+      - claude-internal
+      # T5.1/T5.2: read-only Cairn snapshot sidecar.
+      - cairn-internal
     # 主服务已剥离重工具链，资源上限主要用于控制面进程
     mem_limit: ${ARTEX_MEMORY_LIMIT:-2g}
     memswap_limit: ${ARTEX_MEMORY_LIMIT:-2g}
@@ -157,6 +183,174 @@ services:
     pids_limit: 128
     restart: unless-stopped
 
+  # T3.1: independent Strix Docker API proxy. It never receives the ARTEX proxy
+  # token; its policy only allows runner-owned strix-sbx-* containers on
+  # strix-sandbox with the pinned Kali image and job-root mounts.
+  docker-socket-proxy-strix:
+    image: ${STRIX_RUNNER_IMAGE:-ruoji6/strix-runner:latest}
+    entrypoint: ["/usr/local/bin/strix-runner", "proxy"]
+    environment:
+      TZ: Asia/Shanghai
+      STRIX_DOCKER_PROXY_LISTEN: ":2375"
+      STRIX_DOCKER_PROXY_SOCKET: "/var/run/docker.sock"
+      STRIX_DOCKER_PROXY_TOKEN: ${STRIX_DOCKER_PROXY_TOKEN:?T3.1 需要 STRIX_DOCKER_PROXY_TOKEN，请补全 .env}
+      STRIX_HOST_JOB_ROOT: ${ARTEX_HOST_DATA_DIR:?新版配置尚未补全}/strix/jobs
+      STRIX_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-strix-sandbox}
+      STRIX_KALI_IMAGE: ${STRIX_KALI_IMAGE:-cairn/strix-kali@sha256:7d290ac180af295a9e45265c76341acafe2f2b64d52d757180c1d9781417da7a}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      strix-internal:
+        aliases:
+          - docker-socket-proxy-strix
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 -H \"X-Strix-Docker-Token: $${STRIX_DOCKER_PROXY_TOKEN}\" http://127.0.0.1:2375/_ping >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
+  # T3.1: independent Strix runner. No host network, no ARTEX master key/PG DSN,
+  # no host docker.sock; it only sees its own job root and the dedicated proxy.
+  strix-runner:
+    image: ${STRIX_RUNNER_IMAGE:-ruoji6/strix-runner:latest}
+    depends_on:
+      docker-socket-proxy-strix:
+        condition: service_healthy
+    user: "10001:10001"
+    environment:
+      TZ: Asia/Shanghai
+      STRIX_RUNNER_ADDR: ":8790"
+      STRIX_RUNNER_TOKEN: ${STRIX_RUNNER_TOKEN:?T3.1 需要 STRIX_RUNNER_TOKEN，请补全 .env}
+      STRIX_RUNNER_VERSION_FILE: "/etc/strix/versions.json"
+      STRIX_JOB_ROOT: "/data/jobs"
+      STRIX_HOST_JOB_ROOT: ${ARTEX_HOST_DATA_DIR:?新版配置尚未补全}/strix/jobs
+      STRIX_JOB_TTL: ${STRIX_JOB_TTL:-24h}
+      STRIX_DOCKER_HOST: "http://docker-socket-proxy-strix:2375"
+      STRIX_DOCKER_PROXY_TOKEN: ${STRIX_DOCKER_PROXY_TOKEN:?T3.1 需要 STRIX_DOCKER_PROXY_TOKEN，请补全 .env}
+      STRIX_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-strix-sandbox}
+      STRIX_DOCKER_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-strix-sandbox}
+      STRIX_KALI_IMAGE: ${STRIX_KALI_IMAGE:-cairn/strix-kali@sha256:7d290ac180af295a9e45265c76341acafe2f2b64d52d757180c1d9781417da7a}
+      STRIX_CLI: ${STRIX_CLI:-/opt/strix/.venv/bin/strix}
+      HOME: /tmp
+      # Optional Strix model env; set only the dedicated runner key, never ARTEX's
+      # profile/master secret. Empty is valid for discovery/UI work.
+      STRIX_LLM: ${STRIX_LLM:-}
+      STRIX_LLM_API_KEY: ${STRIX_LLM_API_KEY:-}
+      STRIX_LLM_API_BASE: ${STRIX_LLM_API_BASE:-}
+      STRIX_TELEMETRY: "0"
+      STRIX_NO_UPDATE_CHECK: "1"
+      STRIX_DISABLE_PROXY: "1"
+      STRIX_ALLOW_HOST_GATEWAY: "0"
+      STRIX_SANDBOX_MEM_LIMIT: ${STRIX_SANDBOX_MEM_LIMIT:-2048m}
+      STRIX_SANDBOX_CPUS: ${STRIX_SANDBOX_CPUS:-2}
+      STRIX_SANDBOX_PIDS_LIMIT: ${STRIX_SANDBOX_PIDS_LIMIT:-256}
+      STRIX_SANDBOX_SHM_SIZE: ${STRIX_SANDBOX_SHM_SIZE:-512m}
+      STRIX_SANDBOX_LOG_MAX_SIZE: ${STRIX_SANDBOX_LOG_MAX_SIZE:-50m}
+      STRIX_SANDBOX_LOG_MAX_FILE: ${STRIX_SANDBOX_LOG_MAX_FILE:-3}
+    volumes:
+      - ./data/strix/jobs:/data/jobs
+    networks:
+      strix-internal:
+        aliases:
+          - strix-runner
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8790/healthz >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    mem_limit: 256m
+    pids_limit: 128
+    restart: unless-stopped
+
+  # T4.1: independent Claude CLI runner. No ARTEX DB/PG/JWT/master key and no
+  # host Docker socket; only its per-run job volume. The server will attach this
+  # service from T4.2 through claude-internal.
+  claude-runner:
+    image: ${CLAUDE_RUNNER_IMAGE:-ruoji6/claude-runner:latest}
+    user: "10002:10002"
+    environment:
+      TZ: Asia/Shanghai
+      CLAUDE_RUNNER_ADDR: ":8791"
+      CLAUDE_RUNNER_TOKEN: ${CLAUDE_RUNNER_TOKEN:?T4.1 需要 CLAUDE_RUNNER_TOKEN，请补全 .env}
+      CLAUDE_RUNNER_VERSION_FILE: "/etc/claude/versions.json"
+      CLAUDE_JOB_ROOT: "/data/jobs"
+      CLAUDE_CLI: "/usr/local/bin/claude"
+      HOME: /tmp
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      DISABLE_AUTOUPDATER: "1"
+    volumes:
+      - ./data/claude/jobs:/data/jobs
+    networks:
+      claude-internal:
+        aliases:
+          - claude-runner
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8791/healthz >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    mem_limit: 1g
+    pids_limit: 512
+    restart: unless-stopped
+
+  # T5.1/T5.3: read-only Cairn snapshot sidecar. Migration-only: the
+  # cairn-migrate profile keeps it out of normal deployments and `up -d`
+  # after retirement. Mounts only a snapshot directory read-only; no ARTEX
+  # DB/PG/JWT/master key, no Docker socket, no public port.
+  cairn-sidecar:
+    profiles: ["cairn-migrate"]
+    image: ${CAIRN_SIDECAR_IMAGE:-ruoji6/cairn-sidecar:latest}
+    user: "10003:10003"
+    environment:
+      TZ: Asia/Shanghai
+      CAIRN_SIDECAR_ADDR: ":8792"
+      CAIRN_SIDECAR_TOKEN: ${CAIRN_SIDECAR_TOKEN:-}
+      CAIRN_SNAPSHOT_PATH: "/data/cairn/cairn.db"
+      HOME: /tmp
+    volumes:
+      - ./data/cairn:/data/cairn:ro
+    networks:
+      cairn-internal:
+        aliases:
+          - cairn-sidecar
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8792/healthz >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
 networks:
   artex-internal:
     # 固定名称（不带 compose 项目名前缀）。容器连接多个网络时，Docker 按网络名字母顺序
@@ -178,5 +372,22 @@ networks:
       # 宿主机还需执行 scripts/artex-sandbox-firewall.sh，丢掉沙箱网桥到 :8787、
       # 内部网络（postgres / docker-socket-proxy）和 169.254.169.254 的直连。
       com.docker.network.bridge.enable_icc: "false"
+  strix-internal:
+    name: artex-strix-internal
+    driver: bridge
+    internal: true
+  strix-sandbox:
+    name: ${STRIX_SANDBOX_NETWORK:-strix-sandbox}
+    driver: bridge
+    driver_opts:
+      # Strix 沙箱与 ARTEX 沙箱使用不同网桥；同样禁止容器间互通。
+      com.docker.network.bridge.enable_icc: "false"
+  claude-internal:
+    name: artex-claude-internal
+    driver: bridge
+  cairn-internal:
+    name: artex-cairn-internal
+    driver: bridge
+    internal: true
 volumes:
   pgdata:

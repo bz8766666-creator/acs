@@ -253,6 +253,9 @@ update_local(){
            "npm not found: building backend WITHOUT embedded frontend (run npm run dev separately)"
     CGO_ENABLED=0 go build -o artex ./cmd/artex
   fi
+  # T5.2/T5.3 migration CLIs: not needed to run ARTEX, but kept next to it for local builds.
+  CGO_ENABLED=0 go build -trimpath -o cairn-import ./cmd/cairn-import
+  CGO_ENABLED=0 go build -trimpath -o cairn-retire ./cmd/cairn-retire
   ok_l "编译完成 → ./artex" "Build complete -> ./artex"
   warn_l "请重启正在运行的 artex 进程以生效（重启时会自动迁移 schema）" \
          "Please restart the running artex process to take effect (schema migrates automatically on startup)"

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/agentruntime"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/traffic"
@@ -289,8 +290,9 @@ func ensureTmpDir(root string) string {
 // cmdOutDir is the SDK large-tool-output spill dir under an agent's run dir.
 func cmdOutDir(dir string) string { return filepath.Join(dir, "cmd-output") }
 
-func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {
-	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
+func workerSystem(proxyAddr, caCert, dataDir, runDir string, tcs ...TaskPromptContext) string {
+	tc := firstTaskPromptContext(tcs)
+	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{TaskID: tc.TaskID, TaskGoal: tc.TaskGoal, TaskScope: tc.TaskScope, RunID: tc.RunID, ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
@@ -363,6 +365,14 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 }
 
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+	var scopeRows []db.TaskScope
+	if as != nil {
+		scopeRows, _ = as.ListTaskScope(taskID)
+	}
+	ctx = EnsureTaskPromptContext(ctx, taskID, "", scopeRows)
+	if err := ensureRuntime("worker"); err != nil {
+		return "", WriteCounts{}, err
+	}
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	tsx.SetTaskID(taskID)
@@ -403,7 +413,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
+	ctx = WithRunInfo(ctx, RunInfo{AgentKey: "worker", TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
 
@@ -437,7 +447,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	} else if tmpDir != "" {
 		bashEnv = append(bashEnv, toolguard.TempEnvForDir(tmpDir)...)
 	}
-	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir)
+	ptc := TaskPromptContextFrom(ctx)
+	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir, ptc)
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
@@ -568,6 +579,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// enters the wrap-up phase on the live ctx, so a run whose tool overran the budget
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
-	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
+	var reason harness.TerminalReason
+	_, err := runWithRuntime(ctx, "worker", agentruntime.RunRequest{
+		TaskID: taskID, IntentID: intent.ID, SessionID: opts.SessionID, Prompt: input, WorkDir: runDir,
+	}, func(ctx context.Context) (string, string, error) {
+		_, terminalReason, err := captureRunSession(ctx, s, input, emitWrap)
+		reason = terminalReason
+		return "", string(terminalReason), err
+	})
 	return reason, tsx.Writes(), err
 }

@@ -223,6 +223,9 @@ func (t *ToolSet) NodeDetailTool() actool.CoreTool         { return t.nodeDetail
 func (t *ToolSet) AddHintTool() actool.CoreTool            { return t.addHint() }
 func (t *ToolSet) AddIntentTool() actool.CoreTool          { return t.addIntent() }
 func (t *ToolSet) SetGoalsTool() actool.CoreTool           { return t.setGoals() }
+func (t *ToolSet) RecordFactTool() actool.CoreTool         { return t.recordFact() }
+func (t *ToolSet) AddFindingTool() actool.CoreTool         { return t.addFinding() }
+func (t *ToolSet) ListFactsTool() actool.CoreTool          { return t.listFacts() }
 
 // SetEnrich wires the async enrichment engine (DNS/HTTP auto-completion).
 func (t *ToolSet) SetEnrich(e EnrichTrigger) { t.enrich = e }
