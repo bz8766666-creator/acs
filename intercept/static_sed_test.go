@@ -81,20 +81,6 @@ func TestStaticSedRejectsOpaqueOrUnsafeLayouts(t *testing.T) {
 	}
 }
 func TestStaticSedGeneratedInputAndBounds(t *testing.T) {
-	t.Logf("debug PATH=%s", os.Getenv("PATH"))
-	for _, tool := range []string{"sed", "cat"} {
-		p, err := exec.LookPath(tool)
-		if err != nil {
-			t.Logf("debug %s lookpath error: %v", tool, err)
-			continue
-		}
-		resolved, rerr := filepath.EvalSymlinks(p)
-		native := false
-		if rerr == nil {
-			native = nativeInterpreterFile(resolved)
-		}
-		t.Logf("debug %s lookpath=%q resolved=%q err=%v native=%v", tool, p, resolved, rerr, native)
-	}
 	dir := t.TempDir()
 	in := reviewCommandForTest(t, dir, "cat > old.sh <<'SH'\necho old\nSH\nsed 's/old/new/' old.sh > new.sh; bash new.sh")
 	if in.ScriptCaptureStatus != "complete" || in.Scripts[0].Content != "echo new\n" {

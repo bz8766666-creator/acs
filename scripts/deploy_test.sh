@@ -896,6 +896,8 @@ pass "digest-aware image pull skipping (same skips, changed pulls, --skip-pull, 
     git add -A && git commit -qm "legacy base without scripts/"
   )
   git clone -q "$UP13" "$CL13"
+  git -C "$CL13" config user.email t@t
+  git -C "$CL13" config user.name t
   cat > "$CL13/.env" <<'ENV'
 ARTEX_IMAGE=ruoji6/artex
 ARTEX_TAG=v0.3.32
