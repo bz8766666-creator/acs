@@ -230,7 +230,7 @@ jobs:
           程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 \`SHA256SUMS\` 与 Ed25519 签名 \`SHA256SUMS.sig\`。部署、容器沙箱升级与在线更新说明见本仓库 README。
           EOF
           } > /tmp/release-body.md
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ needs.prepare.outputs.commit }}
