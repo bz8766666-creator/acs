@@ -90,10 +90,12 @@ jobs:
             echo "ARTEX_RELEASE_SIGNING_KEY 必须是 32/64 字节 Ed25519 私钥的 base64，当前解码长度=${priv_len}" >&2
             exit 1
           fi
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "claude_runner_image=$ARTEX_CLAUDE_RUNNER_IMAGE" >> "$GITHUB_OUTPUT"
-          echo "strix_runner_image=$ARTEX_STRIX_RUNNER_IMAGE" >> "$GITHUB_OUTPUT"
-          echo "cairn_sidecar_image=$ARTEX_CAIRN_SIDECAR_IMAGE" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "claude_runner_image=$ARTEX_CLAUDE_RUNNER_IMAGE"
+            echo "strix_runner_image=$ARTEX_STRIX_RUNNER_IMAGE"
+            echo "cairn_sidecar_image=$ARTEX_CAIRN_SIDECAR_IMAGE"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ steps.version.outputs.tag }}
