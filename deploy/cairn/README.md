@@ -35,6 +35,8 @@ docker run --rm -v /data/acs:/src \
 
 ## 2. 构建并启动（仅迁移期）
 
+官方 Release 会发布 Linux AMD64/ARM64 的 `ruoji6/cairn-sidecar` 镜像；以下手动构建步骤用于离线、使用其他镜像仓库或自定义版本。
+
 sidecar 在 Compose 中属于 `cairn-migrate` profile，默认部署不会启动它。启用步骤：
 
 ```bash

@@ -23,6 +23,8 @@
 
 ## 构建
 
+官方 Release 会发布 Linux AMD64/ARM64 的 `ruoji6/claude-runner` 镜像；只有在离线、使用其他镜像仓库或需要自定义 CLI/版本时，才需要按以下步骤自行构建。
+
 ```bash
 cd /data/acs
 docker run --rm -v /data/acs:/src \

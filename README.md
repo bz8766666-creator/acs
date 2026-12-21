@@ -140,7 +140,7 @@ docker compose up -d          # 启动 postgres + docker-socket-proxy + artex + 
 # → http://localhost:8787
 ```
 
-镜像均支持 `linux/amd64` 与 `linux/arm64`：`ruoji6/artex:<tag>` + `ruoji6/artex-gateway:<tag>` + `ruoji6/artex-sandbox:<tag>`（默认 `latest`）。
+镜像均支持 `linux/amd64` 与 `linux/arm64`：`ruoji6/artex:<tag>` + `ruoji6/artex-gateway:<tag>` + `ruoji6/artex-sandbox:<tag>`（默认 `latest`）。正式 Release 同时发布 `ruoji6/claude-runner:<tag>`、`ruoji6/strix-runner:<tag>`、`ruoji6/cairn-sidecar:<tag>`（默认 `latest`），同样支持 AMD64/ARM64。
 #### 内存与进程保护
 
 - **Compose 容器**：`artex` 默认最多使用 **4 GiB 内存、512 个进程/线程**，并禁用容器 swap；PostgreSQL 不受这两个上限限制。通过 `.env` 的 `ARTEX_MEMORY_LIMIT`、`ARTEX_PIDS_LIMIT` 调整。小内存 VPS 应调低内存上限，给宿主机、数据库和其他服务留出余量。更新 Compose 或 `.env` 后，运行 `docker compose up -d artex` 重建容器；只热更新程序不会改变容器限制。
@@ -243,9 +243,9 @@ git tag v0.3.17
 git push origin v0.3.17
 ```
 
-工作流固定标签对应的提交，用 Node.js 22 导出前端，按照 `go.mod` 指定的 Go 版本编译内嵌前端的五个平台程序，并生成 ZIP、`SHA256SUMS` 与 Ed25519 签名 `SHA256SUMS.sig`。AMD64 和 ARM64 镜像分别在 GitHub 原生 runner 上构建，连接临时 PostgreSQL 验证程序启动、版本和内嵌前端；镜像构建后运行 Trivy 扫描，Critical 漏洞会阻止后续多架构发布；每个架构镜像还生成 CycloneDX SBOM，随 Release 发布。两种架构都通过后发布多架构镜像的版本标签与 `latest`。镜像发布成功后上传完整 ZIP、校验与签名文件，最后公开 Release。已公开的同版本不允许覆盖，应发布新标签。CI 还运行 actionlint、供应链 pin 校验、`govulncheck`、Trivy 依赖扫描与完整测试（详见升级/回滚矩阵）。
+工作流固定标签对应的提交，用 Node.js 22 导出前端，按照 `go.mod` 指定的 Go 版本编译内嵌前端的五个平台程序，并生成 ZIP、`SHA256SUMS` 与 Ed25519 签名 `SHA256SUMS.sig`。控制面、网关、沙箱、Claude runner、Strix runner 与 Cairn sidecar 的 AMD64/ARM64 镜像分别在 GitHub 原生 runner 上构建；控制面镜像连接临时 PostgreSQL 验证程序启动、版本和内嵌前端。六类镜像构建后均运行 Trivy 扫描，Critical 漏洞会阻止后续多架构发布；每个架构镜像还生成 CycloneDX SBOM，随 Release 发布。两种架构都通过后发布上述六类镜像的版本标签与 `latest`。镜像发布成功后上传完整 ZIP、校验与签名文件，最后公开 Release。已公开的同版本不允许覆盖，应发布新标签。CI 还运行 actionlint、供应链 pin 校验、`govulncheck`、Trivy 依赖扫描与完整测试（详见升级/回滚矩阵）。
 
-维护者需在本仓库 Settings → Secrets and variables → Actions 中配置变量 `ARTEX_DOCKER_IMAGE`（Docker Hub 用户名/镜像名）、`ARTEX_UPDATE_SIGNING_PUBLIC_KEY`（base64 Ed25519 公钥），以及 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（有镜像推送权限）和 `ARTEX_RELEASE_SIGNING_KEY`（base64 Ed25519 私钥）。签名密钥可用 `go run ./cmd/release-sign -generate` 生成（输出包含私钥，请在受控终端执行并妥善保存）；私钥只存 GitHub Secret，不写入源码、日志或镜像。程序包通过 GitHub 自带 `GITHUB_TOKEN` 上传，镜像通过上述凭据推送到 Docker Hub。凭据只供工作流登录使用，不写入源码或镜像。镜像地址同时记录在 `.env.example` 和 Compose 默认值中。
+维护者需在本仓库 Settings → Secrets and variables → Actions 中配置变量 `ARTEX_DOCKER_IMAGE`（Docker Hub 用户名/镜像名）、`ARTEX_UPDATE_SIGNING_PUBLIC_KEY`（base64 Ed25519 公钥），以及 Secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（有镜像推送权限）和 `ARTEX_RELEASE_SIGNING_KEY`（base64 Ed25519 私钥）。可选变量 `ARTEX_CLAUDE_RUNNER_IMAGE`、`ARTEX_STRIX_RUNNER_IMAGE`、`ARTEX_CAIRN_SIDECAR_IMAGE` 默认分别为 `ruoji6/claude-runner`、`ruoji6/strix-runner`、`ruoji6/cairn-sidecar`；使用其他 Docker Hub 账号时需一并配置，并让部署 `.env` 的 `CLAUDE_RUNNER_IMAGE`、`STRIX_RUNNER_IMAGE`、`CAIRN_SIDECAR_IMAGE` 指向相同仓库。签名密钥可用 `go run ./cmd/release-sign -generate` 生成（输出包含私钥，请在受控终端执行并妥善保存）；私钥只存 GitHub Secret，不写入源码、日志或镜像。程序包通过 GitHub 自带 `GITHUB_TOKEN` 上传，镜像通过上述凭据推送到 Docker Hub。凭据只供工作流登录使用，不写入源码或镜像。镜像地址同时记录在 `.env.example` 和 Compose 默认值中。
 
 ### 已有 Docker 部署迁移到本仓库镜像
 

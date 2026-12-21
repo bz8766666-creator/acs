@@ -29,9 +29,9 @@ T6.1 收敛记录。所有版本升级都应先备份，再验证，再保留可
 | 控制面镜像 | `Dockerfile`（Debian bookworm-slim） | `./update.sh --upgrade --tag vX.Y.Z` / Compose | `update.sh --rollback` |
 | 透明网关镜像 | `Dockerfile.gateway` | 随正式 Release 的 `-gateway` 镜像 | 与对应版本 tag 一起回滚 |
 | 沙箱执行镜像 | `Dockerfile.sandbox` | 随正式 Release 的 `-sandbox` 镜像 | 与对应版本 tag 一起回滚 |
-| Claude CLI runner | `Dockerfile.claude-runner` + `deploy/claude/versions.json`（固定 CLI 版本） | 按 `deploy/claude/README.md` 构建固定版本镜像 | 回退到上一镜像 tag |
-| Strix runner | `Dockerfile.strix-runner` + `deploy/strix/versions.json`（固定 Strix commit） | 按 `deploy/strix/README.md` 构建镜像 | 回退到上一镜像 tag |
-| Cairn sidecar | `Dockerfile.cairn-sidecar` | 仅迁移期按 `deploy/cairn/README.md` 构建/启动 | 退役后不启动；证据与快照保留 |
+| Claude CLI runner | `Dockerfile.claude-runner` + `deploy/claude/versions.json`（固定 CLI 版本） | 随正式 Release 发布镜像；自定义版本按 `deploy/claude/README.md` 构建 | 回退到上一镜像 tag |
+| Strix runner | `Dockerfile.strix-runner` + `deploy/strix/versions.json`（固定 Strix commit） | 随正式 Release 发布镜像；自定义版本按 `deploy/strix/README.md` 构建 | 回退到上一镜像 tag |
+| Cairn sidecar | `Dockerfile.cairn-sidecar` | 镜像随正式 Release 发布；仅迁移期按 `deploy/cairn/README.md` 启动 | 退役后不启动；证据与快照保留 |
 | Strix Kali/AD 工具镜像 | `deploy/strix/kali/Dockerfile`（固定基础镜像 digest） | 按 README 在服务器构建 | 保留旧镜像 tag |
 | 备份格式 | `server/system_backup.go` 的 `manifest.json` | 与应用一起升级 | 用升级前的 ARTEX 备份恢复 |
 | 自更新签名 | `ARTEX_UPDATE_SIGNING_PUBLIC_KEY` 编译时注入 | 发布流程用 `SHA256SUMS.sig` 签名 | 回退二进制时同样使用旧的签名公钥 |
@@ -119,11 +119,13 @@ go run ./cmd/release-sign -generate > /tmp/artex-release-keys.txt
 - **npm**：`web` 与 `skills/api-recon/scripts` 当前完整 `npm audit` 为 0；
   `shadcn` 仅用于构建期 Tailwind 资源，已放到 web 的 devDependencies。
 - **镜像**：正式 Docker 构建阶段执行 `apt-get upgrade -y`（运行时镜像），
-  控制面、网关、沙箱镜像在发布工作流中用 Trivy 扫描；网关/沙箱在推送
-  架构镜像后、多架构发布前扫描，Critical（`ignore-unfixed`）会阻止后续
-  `docker-publish`/Release。每个架构镜像还生成 CycloneDX SBOM（`artex-*.cdx.json`、
-  `artex-gateway-*.cdx.json`、`artex-sandbox-*.cdx.json`），由 `release` 随 GitHub
-  Release 发布。runner/cairn sidecar 镜像在各自构建机执行：
+  发布工作流构建并用 Trivy 扫描控制面、网关、沙箱、Claude runner、Strix runner
+  与 Cairn sidecar 六类镜像；网关/沙箱/runner/cairn 在推送架构镜像后、多架构发布前
+  扫描，Critical（`ignore-unfixed`）会阻止后续 `docker-publish`/Release。每个架构
+  镜像还生成 CycloneDX SBOM（`artex-*.cdx.json`、`artex-gateway-*.cdx.json`、
+  `artex-sandbox-*.cdx.json`、`claude-runner-*.cdx.json`、`strix-runner-*.cdx.json`、
+  `cairn-sidecar-*.cdx.json`），由 `release` 随 GitHub Release 发布。自定义
+  runner/cairn 镜像仍可在构建机执行：
   ```bash
   trivy image --scanners vuln --severity CRITICAL --ignore-unfixed IMAGE:TAG
   ```
@@ -172,8 +174,6 @@ go run ./cmd/release-sign -generate > /tmp/artex-release-keys.txt
 - 数据库迁移是单向的；二进制回滚不会反向执行迁移，必须使用升级前备份。
 - `release.yml` 的镜像扫描门槛目前为 Critical（`ignore-unfixed`）；High 级别
   作为报告保留，应按升级矩阵在后续发布前处理。
-- runner/sidecar 镜像不在 `release.yml` 自动构建链路内，升级与扫描需按各自
-  README 执行并保留 tag。
 - 自更新签名只对内置了公钥的构建生效；旧构建的首次切换需要人工/旧链路完成。
   轮换公钥前必须确保客户端与签名私钥同时切换。
 - 本机旧 Cairn 控制链已退役；旧服务器不存在时，无法在仓库内替代现场验收。

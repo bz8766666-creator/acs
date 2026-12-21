@@ -45,6 +45,8 @@ ARTEX LLM profile key。
 
 ## 部署（服务器）
 
+官方 Release 会发布 Linux AMD64/ARM64 的 `ruoji6/strix-runner` 镜像；以下手动构建步骤用于离线、使用其他镜像仓库或自定义 Strix 版本。
+
 ```bash
 # 1) 构建 runner 二进制（服务器 Go 容器，不把 Go 工具链放进运行时镜像）
 cd /data/acs

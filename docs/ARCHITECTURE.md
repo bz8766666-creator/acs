@@ -836,9 +836,10 @@ type RunRequest struct {
   服务版本为 16；随后实际运行 GitHub Actions，main 分支 CI 全部作业通过；Release
   工作流仍未运行。
 - **未完成/边界**：服务器实例已销毁，未部署验证；发布签名密钥与 Docker Hub 凭据
-  需维护者在 GitHub 配置；`release.yml` 只构建控制面/网关/沙箱镜像，runner/cairn
-  sidecar 镜像仍需按各自 README 构建并另行执行 Trivy 镜像扫描；本机无 Docker
-  daemon，未执行真实镜像构建/扫描；控制面与网关镜像以 root 运行（原因已写入
+  需维护者在 GitHub 配置；`release.yml` 构建、扫描并发布控制面、网关、沙箱、
+  Claude runner、Strix runner 与 Cairn sidecar 镜像；自定义版本仍可按各自 README
+  单独构建；本机无 Docker daemon，未执行真实镜像构建/扫描；控制面与网关镜像以
+  root 运行（原因已写入
   Dockerfile，沙箱/runner/sidecar 非 root）；镜像扫描门槛
   目前为 Critical 且忽略未修复项；skill 脚本的 `puppeteer-core` 主版本升级只做了
   module load/syntax 检查，未做真实浏览器启动验证；旧模型 provider 密钥轮换仍需人工。
