@@ -928,9 +928,9 @@ export default function LLMPage() {
     try {
       const res = await api.setDefaultRoutingPolicy(defaultRoutingPolicy);
       setDefaultRoutingPolicy(res.policy_id ?? defaultRoutingPolicy);
-      toast.success("默认智能路由策略已保存");
+      toast.success(ui("llm.routingSaved"));
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error(ui("llm.routingSaveFailed", { v0: (e as Error).message }));
     }
   }
 
@@ -961,7 +961,7 @@ export default function LLMPage() {
       <Tabs defaultValue="profiles" className="flex-1">
         <TabsList>
           <TabsTrigger value="profiles">{ui("screen.8cbcf741e727db")}</TabsTrigger>
-          <TabsTrigger value="routing">路由</TabsTrigger>
+          <TabsTrigger value="routing">{ui("llm.routingTab")}</TabsTrigger>
           <TabsTrigger value="retry">{ui("screen.939dba970cbff9")}</TabsTrigger>
         </TabsList>
 
@@ -1085,24 +1085,21 @@ export default function LLMPage() {
             <Card>
               <CardContent className="grid gap-3 p-4">
                 <div>
-                  <div className="font-medium text-sm">默认智能路由策略</div>
-                  <p className="text-muted-foreground text-xs leading-relaxed">
-                    任务未显式指定路由策略且没有任务级 LLM 链时使用；Agent 绑定和任务级策略始终优先。仅作用于任务运行
-                    （含 Claude runtime），非任务聊天仍使用全局配置。
-                  </p>
+                  <div className="font-medium text-sm">{ui("llm.routingDefaultTitle")}</div>
+                  <p className="text-muted-foreground text-xs leading-relaxed">{ui("llm.routingDefaultDesc")}</p>
                 </div>
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="grid gap-1">
-                    <Label>策略</Label>
+                    <Label>{ui("llm.routingPolicyLabel")}</Label>
                     <Select
                       value={String(defaultRoutingPolicy)}
                       onValueChange={(v) => setDefaultRoutingPolicy(Number(v))}
                     >
                       <SelectTrigger className="min-w-[260px]">
-                        <SelectValue placeholder="未启用" />
+                        <SelectValue placeholder={ui("llm.routingNotEnabled")} />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="0">未启用（使用全局 LLM）</SelectItem>
+                        <SelectItem value="0">{ui("llm.routingUseGlobal")}</SelectItem>
                         {routingPolicies.map((p) => (
                           <SelectItem key={p.id} value={String(p.id)}>
                             {p.name}
@@ -1112,12 +1109,10 @@ export default function LLMPage() {
                     </Select>
                   </div>
                   <Button size="sm" onClick={() => void saveDefaultRoutingPolicy()}>
-                    <SaveIcon /> 保存
+                    <SaveIcon /> {ui("llm.routingSave")}
                   </Button>
                 </div>
-                <p className="text-muted-foreground text-xs">
-                  策略由 /api/llm/routing-policies 管理（当前页面仅提供默认策略选择）。
-                </p>
+                <p className="text-muted-foreground text-xs">{ui("llm.routingApiHint")}</p>
               </CardContent>
             </Card>
           </div>

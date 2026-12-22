@@ -2977,5 +2977,15 @@
   "screen.233001371ef967af": ["价格用于统一成本账本；0 表示未配置，该成分的 USD 记为 0。历史调用会保存下单时的价格快照。", "Prices feed the unified cost ledger; 0 means unconfigured and that component is recorded as 0 USD. Historical calls keep the price snapshot captured when the order was placed."],
   "screen.add2d16015855f6c": ["native（原生）", "native (built-in)"],
   "screen.f4833e2e3d1a4a7e": ["claudecode（Claude CLI runner，仅 Anthropic Profile）", "claudecode (Claude CLI runner, Anthropic profiles only)"],
-  "screen.c56797292e95c86c": ["工具策略（JSON: allow / deny，支持 * 后缀）", "Tool policy (JSON: allow / deny, * suffix supported)"]
+  "screen.c56797292e95c86c": ["工具策略（JSON: allow / deny，支持 * 后缀）", "Tool policy (JSON: allow / deny, * suffix supported)"],
+  "llm.routingTab": ["路由", "Routing"],
+  "llm.routingDefaultTitle": ["默认智能路由策略", "Default smart routing policy"],
+  "llm.routingDefaultDesc": ["任务未显式指定路由策略且没有任务级 LLM 链时使用；Agent 绑定和任务级策略始终优先。仅作用于任务运行（含 Claude runtime），非任务聊天仍使用全局配置。", "Used when a task has no explicit routing policy and no task-level LLM profile chain. Agent bindings and task-level policies always win. Applies to task runs (including Claude runtime); non-task chat still uses the global configuration."],
+  "llm.routingPolicyLabel": ["策略", "Policy"],
+  "llm.routingNotEnabled": ["未启用", "Not enabled"],
+  "llm.routingUseGlobal": ["未启用（使用全局 LLM）", "Not enabled (use global LLM)"],
+  "llm.routingSave": ["保存", "Save"],
+  "llm.routingSaved": ["默认智能路由策略已保存", "Default smart routing policy saved"],
+  "llm.routingSaveFailed": ["保存失败：{{v0}}", "Save failed: {{v0}}"],
+  "llm.routingApiHint": ["策略由 /api/llm/routing-policies 管理（当前页面仅提供默认策略选择）。", "Policies are managed through /api/llm/routing-policies (this page only selects the default policy)."]
 }
