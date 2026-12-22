@@ -91,6 +91,43 @@ func budgetExceededFor(pg *db.DB, t *Task, runID string) *budgetExceededError {
 	return nil
 }
 
+// taskBudgetRemaining returns the stricter of the task-total and daily remaining
+// USD budgets. bounded is false only when neither budget is configured (0 =
+// unlimited). An exhausted or over-budget task is returned as a non-positive
+// remaining value; callers must fail closed and pause the task instead of
+// treating zero as "no configured budget".
+func (s *Server) taskBudgetRemaining(taskID int64) (remaining float64, bounded bool, err error) {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return 0, false, nil
+	}
+	t, err := s.m.pg.GetTask(taskID)
+	if err != nil {
+		return 0, false, err
+	}
+	if t == nil {
+		return 0, false, nil
+	}
+	if t.BudgetUSD > 0 {
+		used, e := s.m.pg.LLMTaskCostUSD(strconv.FormatInt(taskID, 10))
+		if e != nil {
+			return 0, false, e
+		}
+		remaining = t.BudgetUSD - used
+		bounded = true
+	}
+	if t.DailyBudgetUSD > 0 {
+		used, e := s.m.pg.LLMTaskDailyCostUSD(strconv.FormatInt(taskID, 10), time.Now().UTC())
+		if e != nil {
+			return 0, false, e
+		}
+		if r := t.DailyBudgetUSD - used; !bounded || r < remaining {
+			remaining = r
+		}
+		bounded = true
+	}
+	return remaining, bounded, nil
+}
+
 func (s *Server) checkTaskBudget(taskID, runID string) *budgetExceededError {
 	if s == nil || s.m == nil || s.m.pg == nil || taskID == "" {
 		return nil

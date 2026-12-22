@@ -748,7 +748,7 @@ export interface TaskLLMResolutions {
   worker: TaskLLMResolution;
 }
 
-// ---- Agent triggers (P3 调度，仅自定义 agent) ----
+// ---- Agent triggers (P3 调度) ----
 export interface AgentTrigger {
   id: number;
   agent_key: string;
@@ -766,6 +766,8 @@ export interface AgentTrigger {
   tool_call_message: string;
   task_create_message: string;
   tool_names: string[]; // on_tool_call 选中的工具 key(至少一个)
+  company_id?: number; // 可选: 仅该公司的任务事件; 0=全部
+  task_id?: number; // 可选: 仅该来源任务的事件; 0=全部
   last_fire?: string;
 }
 

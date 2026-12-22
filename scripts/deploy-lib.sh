@@ -194,6 +194,11 @@ init_base_env(){
       : > "$file"
     fi
   fi
+  if [ -z "$(env_get DOCKER_GID "$file" 2>/dev/null || true)" ] && [ -S /var/run/docker.sock ]; then
+    local dgid=""
+    dgid="$(stat -c %g /var/run/docker.sock 2>/dev/null || true)"
+    [ -n "$dgid" ] && env_set DOCKER_GID "$dgid" "$file"
+  fi
   local cur_pw
   cur_pw="$(env_get POSTGRES_PASSWORD "$file")"
   if [ -z "$cur_pw" ] || [ "$cur_pw" = "change-me-please" ]; then

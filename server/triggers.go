@@ -36,6 +36,8 @@ type triggerReq struct {
 	ToolCallMessage    string   `json:"tool_call_message"`
 	TaskCreateMessage  string   `json:"task_create_message"`
 	ToolNames          []string `json:"tool_names"`
+	CompanyID          int64    `json:"company_id"` // 0 = any company
+	TaskID             int64    `json:"task_id"`    // 0 = any source task
 }
 
 // validateTrigger enforces the shared trigger rules for create/update:
@@ -53,10 +55,6 @@ func validateTrigger(req *triggerReq) string {
 func (s *Server) pgCreateTrigger(w http.ResponseWriter, r *http.Request) {
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
-		return
-	}
-	if a.Builtin {
-		writeErr(w, 400, "触发器仅支持自定义 agent")
 		return
 	}
 	var req triggerReq
@@ -77,6 +75,7 @@ func (s *Server) pgCreateTrigger(w http.ResponseWriter, r *http.Request) {
 		IntervalMessage: req.IntervalMessage, FindingMessage: req.FindingMessage,
 		GoalMessage: req.GoalMessage, TaskTimeoutMessage: req.TaskTimeoutMessage,
 		ToolCallMessage: req.ToolCallMessage, TaskCreateMessage: req.TaskCreateMessage, ToolNames: req.ToolNames,
+		CompanyID: req.CompanyID, TaskID: req.TaskID,
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -113,6 +112,7 @@ func (s *Server) pgUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 		IntervalMessage: req.IntervalMessage, FindingMessage: req.FindingMessage,
 		GoalMessage: req.GoalMessage, TaskTimeoutMessage: req.TaskTimeoutMessage,
 		ToolCallMessage: req.ToolCallMessage, TaskCreateMessage: req.TaskCreateMessage, ToolNames: req.ToolNames,
+		CompanyID: req.CompanyID, TaskID: req.TaskID,
 	}); err != nil {
 		writeErr(w, 500, err.Error())
 		return

@@ -51,9 +51,68 @@ func targetHostsForTool(tool string, input []byte) []string {
 			text = in.Text
 		}
 	default:
+		// External MCP tools (browser, HTTP-backed integrations, etc.) do not
+		// share the native tool argument schemas. Scan every string value in
+		// their JSON arguments and validate any URL / IP / host token we find.
+		// A tool that only carries graph/metadata fields yields no hosts and
+		// remains allowed; a target-bearing tool cannot bypass task_scope just
+		// because it is reached through an MCP server.
+		if strings.HasPrefix(tool, "mcp__") {
+			return extractHostsFromJSON(input)
+		}
 		return nil
 	}
 	return extractHosts(text)
+}
+
+// TargetHostsForTool exposes the same target extraction used by the native
+// PreToolUse guard to other execution surfaces (for example the Claude CLI
+// pre-tool hook endpoint). Keep the tool-specific behaviour in this package.
+func TargetHostsForTool(tool string, input []byte) []string {
+	return targetHostsForTool(tool, input)
+}
+
+// extractHostsFromJSON walks all string values in an MCP tool's JSON input and
+// runs the same target-host extraction used for native network tools.
+func extractHostsFromJSON(input []byte) []string {
+	var v any
+	if json.Unmarshal(input, &v) != nil {
+		// A malformed payload cannot be validated. Returning the raw string as
+		// text makes checkTargetScope fail closed when it contains a host; a
+		// payload without one is left to the tool's own validation.
+		return extractHosts(string(input))
+	}
+	var out []string
+	var walk func(any)
+	walk = func(x any) {
+		switch n := x.(type) {
+		case string:
+			out = append(out, extractHosts(n)...)
+		case []any:
+			for _, item := range n {
+				walk(item)
+			}
+		case map[string]any:
+			for _, item := range n {
+				walk(item)
+			}
+		}
+	}
+	walk(v)
+	return dedupeHosts(out)
+}
+
+func dedupeHosts(hosts []string) []string {
+	seen := make(map[string]bool, len(hosts))
+	out := hosts[:0]
+	for _, h := range hosts {
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		out = append(out, h)
+	}
+	return out
 }
 
 func extractHosts(text string) []string {

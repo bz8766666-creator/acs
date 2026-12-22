@@ -13,21 +13,28 @@ import (
 )
 
 type runRequest struct {
-	TaskID             string         `json:"task_id"`
-	AgentKey           string         `json:"agent_key"`
-	Prompt             string         `json:"prompt"`
-	Profile            Profile        `json:"profile"`
-	AllowedTools       []string       `json:"allowed_tools"`
-	DisallowedTools    []string       `json:"disallowed_tools"`
-	MCPConfig          map[string]any `json:"mcp_config"`
-	StrictMCPConfig    bool           `json:"strict_mcp_config"`
-	AppendSystemPrompt string         `json:"append_system_prompt"`
-	SessionID          string         `json:"session_id"`
-	Resume             string         `json:"resume"`
-	MaxBudgetUSD       *float64       `json:"max_budget_usd"`
-	MaxTurns           *int           `json:"max_turns"`
-	PermissionMode     string         `json:"permission_mode"`
-	SkipPermissions    bool           `json:"skip_permissions"`
+	TaskID             string           `json:"task_id"`
+	AgentKey           string           `json:"agent_key"`
+	Prompt             string           `json:"prompt"`
+	Profile            Profile          `json:"profile"`
+	AllowedTools       []string         `json:"allowed_tools"`
+	DisallowedTools    []string         `json:"disallowed_tools"`
+	MCPConfig          map[string]any   `json:"mcp_config"`
+	StrictMCPConfig    bool             `json:"strict_mcp_config"`
+	AppendSystemPrompt string           `json:"append_system_prompt"`
+	SessionID          string           `json:"session_id"`
+	Resume             string           `json:"resume"`
+	MaxBudgetUSD       *float64         `json:"max_budget_usd"`
+	MaxTurns           *int             `json:"max_turns"`
+	PermissionMode     string           `json:"permission_mode"`
+	SkipPermissions    bool             `json:"skip_permissions"`
+	ScopeHook          *scopeHookConfig `json:"scope_hook"`
+}
+
+type scopeHookConfig struct {
+	URL    string `json:"url"`
+	Token  string `json:"token"`
+	TaskID string `json:"task_id"`
 }
 
 func (s *Server) startRun(ctx context.Context, args map[string]any) map[string]any {
@@ -81,12 +88,59 @@ func (s *Server) startRun(ctx context.Context, args map[string]any) map[string]a
 			return toolError("write mcp config: " + err.Error())
 		}
 	}
+	if req.ScopeHook != nil {
+		hook := req.ScopeHook
+		if strings.TrimSpace(hook.URL) == "" || strings.TrimSpace(hook.Token) == "" || strings.TrimSpace(hook.TaskID) == "" {
+			_ = s.jobs.MarkFinished(job.RunID, "failed", "scope hook is incomplete", 1)
+			return toolError("scope hook is incomplete")
+		}
+		scriptPath := filepath.Join(dir, "scope-hook.js")
+		script := strings.Join([]string{
+			"#!/usr/bin/env node",
+			"let raw = '';",
+			"process.stdin.setEncoding('utf8');",
+			"process.stdin.on('data', (c) => { raw += c; });",
+			"process.stdin.on('end', async () => {",
+			"  try {",
+			"    const ev = JSON.parse(raw || '{}');",
+			"    const body = JSON.stringify({task_id: process.env.ARTEX_SCOPE_TASK || '', tool_name: ev.tool_name || '', tool_input: ev.tool_input || {}});",
+			"    const res = await fetch(process.env.ARTEX_SCOPE_URL, {method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (process.env.ARTEX_SCOPE_TOKEN || '')}, body});",
+			"    let j = {}; try { j = await res.json(); } catch {}",
+			"    if (!res.ok || !j.allowed) { process.stderr.write((j && j.message) || '任务授权范围校验失败，已阻止工具调用'); process.exit(2); }",
+			"    process.exit(0);",
+			"  } catch (e) { process.stderr.write('任务授权范围校验服务不可用，已阻止工具调用'); process.exit(2); }",
+			"});",
+			"",
+		}, "\n")
+		if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+			_ = s.jobs.MarkFinished(job.RunID, "failed", err.Error(), 1)
+			return toolError("write scope hook: " + err.Error())
+		}
+		settings := map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []map[string]any{{
+					"matcher": "Bash|WebFetch|WebSearch",
+					"hooks": []map[string]any{{
+						"type":    "command",
+						"command": "node " + strconv.Quote(scriptPath),
+						"timeout": 30,
+					}},
+				}},
+			},
+		}
+		sb, _ := json.MarshalIndent(settings, "", "  ")
+		if err := os.WriteFile(filepath.Join(dir, "scope-settings.json"), sb, 0o600); err != nil {
+			_ = s.jobs.MarkFinished(job.RunID, "failed", err.Error(), 1)
+			return toolError("write scope hook settings: " + err.Error())
+		}
+	}
 	meta := map[string]any{
 		"task_id": req.TaskID, "agent_key": req.AgentKey, "profile_name": req.Profile.Name,
 		"model": req.Profile.Model, "base_url": req.Profile.BaseURL, "allowed_tools": req.AllowedTools,
 		"disallowed_tools": req.DisallowedTools, "strict_mcp_config": req.StrictMCPConfig,
 		"session_id": req.SessionID, "resume": req.Resume, "max_budget_usd": req.MaxBudgetUSD,
 		"max_turns": req.MaxTurns, "permission_mode": req.PermissionMode, "skip_permissions": req.SkipPermissions,
+		"scope_hook_enabled": req.ScopeHook != nil,
 	}
 	metaRaw, _ := json.MarshalIndent(meta, "", "  ")
 	_ = os.WriteFile(filepath.Join(dir, "request.json"), metaRaw, 0o640)
@@ -125,6 +179,13 @@ func (s *Server) runJob(runID string, req runRequest) {
 	}
 	if req.Profile.Proxy != "" {
 		cmd.Env = append(cmd.Env, "HTTPS_PROXY="+req.Profile.Proxy, "HTTP_PROXY="+req.Profile.Proxy)
+	}
+	if req.ScopeHook != nil {
+		cmd.Env = append(cmd.Env,
+			"ARTEX_SCOPE_URL="+req.ScopeHook.URL,
+			"ARTEX_SCOPE_TOKEN="+req.ScopeHook.Token,
+			"ARTEX_SCOPE_TASK="+req.ScopeHook.TaskID,
+		)
 	}
 	stdout, err := os.OpenFile(filepath.Join(dir, "stdout.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err == nil {
@@ -199,6 +260,9 @@ func buildClaudeArgs(req runRequest, jobDir string) []string {
 	}
 	if req.StrictMCPConfig {
 		args = append(args, "--strict-mcp-config")
+	}
+	if req.ScopeHook != nil {
+		args = append(args, "--settings", filepath.Join(jobDir, "scope-settings.json"))
 	}
 	args = appendListArg(args, "--allowedTools", req.AllowedTools)
 	args = appendListArg(args, "--disallowedTools", req.DisallowedTools)

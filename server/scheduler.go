@@ -43,6 +43,11 @@ func (sc *Scheduler) Run(ctx context.Context) {
 	if sc.pg == nil {
 		return
 	}
+	// A fire claimed by a previous process but not yet materialised is safe to
+	// retry: conversations.trigger_fire_id is unique.
+	if err := sc.pg.ResetLaunchedTriggerFires(ctx); err != nil {
+		log.Printf("[scheduler] reset launched trigger fires failed: %v", err)
+	}
 	sc.init()
 	t := time.NewTicker(sc.tick)
 	defer t.Stop()
@@ -52,9 +57,43 @@ func (sc *Scheduler) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			sc.s.reconcileConcurrency() // 并发上限:有空位就把排队任务补位启动
+			sc.drainTriggerFires(ctx)
 			sc.step()
 		}
 	}
+}
+
+// drainTriggerFires moves durable outbox rows into the existing per-agent
+// concurrency queue. Claiming is a single SKIP LOCKED transaction, and the
+// unique conversation link prevents a crash-redelivery from running twice.
+func (sc *Scheduler) drainTriggerFires(ctx context.Context) {
+	fires, err := sc.pg.ClaimTriggerFires(ctx, 50)
+	if err != nil {
+		log.Printf("[scheduler] claim trigger fires failed: %v", err)
+		return
+	}
+	for _, f := range fires {
+		sc.s.StartTriggeredFire(f)
+	}
+}
+
+func (sc *Scheduler) insertFire(f *db.TriggerFire) bool {
+	if err := sc.pg.InsertTriggerFire(context.Background(), f); err != nil {
+		log.Printf("[scheduler] insert trigger fire trigger=%d agent=%s dedupe=%s failed: %v",
+			f.TriggerID, f.AgentKey, f.DedupeKey, err)
+		return false
+	}
+	return true
+}
+
+func triggerMatchesEvent(tr *db.AgentTrigger, e *db.TaskEvent) bool {
+	if tr.CompanyID > 0 && e.CompanyID != tr.CompanyID {
+		return false
+	}
+	if tr.TaskID > 0 && e.TaskID != tr.TaskID {
+		return false
+	}
+	return true
 }
 
 // init seeds the watermarks on first run so pre-existing findings/goals don't all
@@ -143,9 +182,23 @@ func (sc *Scheduler) fireIntervals(triggers []*db.AgentTrigger) {
 		if !due {
 			continue
 		}
-		_ = sc.pg.TouchTriggerFire(tr.ID)
 		ctx := "\n\n【本次为定时触发】" + now.Format(" 2006-01-02 15:04:05 MST")
-		sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("定时触发 · %s", now.Format("15:04")), tr.IntervalMessage+ctx, 0, false, "", "")
+		slot := "initial"
+		if tr.LastFire != nil {
+			slot = strconv.FormatInt(tr.LastFire.Unix(), 10)
+		}
+		if !sc.insertFire(&db.TriggerFire{
+			TriggerID: tr.ID, AgentKey: tr.AgentKey,
+			Title: fmt.Sprintf("定时触发 · %s", now.Format("15:04")), Message: tr.IntervalMessage + ctx,
+			DedupeKey: fmt.Sprintf("interval:%d:%s", tr.ID, slot),
+		}) {
+			continue
+		}
+		// Advance last_fire only after the durable row exists. A crash before
+		// this update re-computes the same slot/dedupe key on the next tick.
+		if err := sc.pg.TouchTriggerFire(tr.ID); err != nil {
+			log.Printf("[scheduler] touch interval trigger %d failed: %v", tr.ID, err)
+		}
 	}
 }
 
@@ -167,6 +220,7 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 	// finding fires only for triggers live at the moment it appears. Otherwise a
 	// trigger enabled later would replay the entire historical backlog at once.
 	maxID := last
+	advanced := true
 	for _, e := range events {
 		if e.NodeID > maxID {
 			maxID = e.NodeID
@@ -177,10 +231,24 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 		msgCtx := fmt.Sprintf("\n\n【本次由任务发现 finding 触发】\n发现: [%s/%s] %s",
 			e.VulnClass, e.Severity, e.Summary)
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("finding 触发 · task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			if !triggerMatchesEvent(tr, &e) {
+				continue
+			}
+			if !sc.insertFire(&db.TriggerFire{
+				TriggerID: tr.ID, AgentKey: tr.AgentKey, TaskID: e.TaskID,
+				Title:     fmt.Sprintf("finding 触发 · task#%d", e.TaskID),
+				Message:   tr.FindingMessage + msgCtx,
+				DedupeKey: fmt.Sprintf("finding:%d:%d", tr.ID, e.NodeID),
+			}) {
+				advanced = false
+			}
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
+	if advanced {
+		if err := sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10)); err != nil {
+			log.Printf("[scheduler] save finding watermark failed: %v", err)
+		}
+	}
 }
 
 // fireGoals fires on_goal_met triggers for met goals not yet in the fired set.
@@ -209,8 +277,25 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 			continue
 		}
 		msgCtx := fmt.Sprintf("\n\n【本次由任务完成目标触发】\n达成目标: %s", e.Summary)
+		ok := true
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("目标触发 · task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			if !triggerMatchesEvent(tr, &e) {
+				continue
+			}
+			if !sc.insertFire(&db.TriggerFire{
+				TriggerID: tr.ID, AgentKey: tr.AgentKey, TaskID: e.TaskID,
+				Title:     fmt.Sprintf("目标触发 · task#%d", e.TaskID),
+				Message:   tr.GoalMessage + msgCtx,
+				DedupeKey: fmt.Sprintf("goal:%d:%d", tr.ID, e.NodeID),
+			}) {
+				ok = false
+			}
+		}
+		if !ok {
+			// Do not mark this goal consumed; the next tick retries only the
+			// insert that failed (the successful ones are dedupe-protected).
+			fired[e.NodeID] = false
+			changed = false
 		}
 	}
 	if changed {
@@ -234,6 +319,7 @@ func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 	}
 	// Advance the watermark even with no active trigger — see fireFindings.
 	maxID := last
+	advanced := true
 	for _, e := range events {
 		if e.NodeID > maxID {
 			maxID = e.NodeID
@@ -243,10 +329,24 @@ func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 		}
 		msgCtx := "\n\n【本次由任务超时触发】"
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("超时触发 · task#%d", e.TaskID), tr.TaskTimeoutMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			if !triggerMatchesEvent(tr, &e) {
+				continue
+			}
+			if !sc.insertFire(&db.TriggerFire{
+				TriggerID: tr.ID, AgentKey: tr.AgentKey, TaskID: e.TaskID,
+				Title:     fmt.Sprintf("超时触发 · task#%d", e.TaskID),
+				Message:   tr.TaskTimeoutMessage + msgCtx,
+				DedupeKey: fmt.Sprintf("timeout:%d:%d", tr.ID, e.NodeID),
+			}) {
+				advanced = false
+			}
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastTimeout, strconv.FormatInt(maxID, 10))
+	if advanced {
+		if err := sc.pg.SetSchedState(schedKeyLastTimeout, strconv.FormatInt(maxID, 10)); err != nil {
+			log.Printf("[scheduler] save timeout watermark failed: %v", err)
+		}
+	}
 }
 
 // fireTaskCreates fires on_task_create triggers for tasks newly created above the
@@ -265,6 +365,7 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 	}
 	// Advance the watermark even with no active trigger — see fireFindings.
 	maxID := last
+	advanced := true
 	for _, e := range events {
 		if e.NodeID > maxID {
 			maxID = e.NodeID
@@ -274,10 +375,24 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 		}
 		msgCtx := "\n\n【本次由任务创建触发】"
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("任务创建触发 · task#%d", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			if !triggerMatchesEvent(tr, &e) {
+				continue
+			}
+			if !sc.insertFire(&db.TriggerFire{
+				TriggerID: tr.ID, AgentKey: tr.AgentKey, TaskID: e.TaskID,
+				Title:     fmt.Sprintf("任务创建触发 · task#%d", e.TaskID),
+				Message:   tr.TaskCreateMessage + msgCtx,
+				DedupeKey: fmt.Sprintf("task-create:%d:%d", tr.ID, e.NodeID),
+			}) {
+				advanced = false
+			}
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
+	if advanced {
+		if err := sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10)); err != nil {
+			log.Printf("[scheduler] save task-create watermark failed: %v", err)
+		}
+	}
 }
 
 // fireToolCalls fires on_tool_call triggers for tool calls (tool_result rows) above
@@ -297,6 +412,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 	}
 	// Advance the watermark even with no active trigger — see fireFindings.
 	maxID := last
+	advanced := true
 	for _, e := range events {
 		if e.NodeID > maxID {
 			maxID = e.NodeID
@@ -316,13 +432,24 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		msgCtx := fmt.Sprintf("\n\n【本次由工具调用触发】\n工具: %s\n入参: %s\n返回: %s%s",
 			e.Tool, trunc(e.ToolInput, 1500), errTag, trunc(e.ToolOutput, 1500))
 		for _, tr := range want {
-			if !containsFold(tr.ToolNames, e.Tool) {
+			if !containsFold(tr.ToolNames, e.Tool) || !triggerMatchesEvent(tr, &e) {
 				continue
 			}
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("工具触发 · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			if !sc.insertFire(&db.TriggerFire{
+				TriggerID: tr.ID, AgentKey: tr.AgentKey, TaskID: e.TaskID,
+				Title:     fmt.Sprintf("工具触发 · %s · task#%d", e.Tool, e.TaskID),
+				Message:   tr.ToolCallMessage + msgCtx,
+				DedupeKey: fmt.Sprintf("tool-call:%d:%d", tr.ID, e.NodeID),
+			}) {
+				advanced = false
+			}
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
+	if advanced {
+		if err := sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10)); err != nil {
+			log.Printf("[scheduler] save tool-call watermark failed: %v", err)
+		}
+	}
 }
 
 // containsFold reports whether name is in set (case-insensitive).

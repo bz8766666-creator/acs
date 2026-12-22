@@ -40,3 +40,39 @@ func TestGuardTargetScopeGate(t *testing.T) {
 		t.Fatal("unbound WebFetch was allowed")
 	}
 }
+
+func TestGuardTargetScopeGateMCPToolArgs(t *testing.T) {
+	g := New()
+	g.SetTargetScopeChecker(func(_ context.Context, _ int64, host string) (bool, string) {
+		if host == "example.com" {
+			return true, ""
+		}
+		return false, "目标不在授权范围内"
+	})
+	ctx := intercept.WithTaskContext(context.Background(), "7", "worker", nil)
+	inScope, _ := json.Marshal(map[string]any{
+		"url":    "https://example.com/login",
+		"method": "GET",
+		"note":   "open the authorized page",
+	})
+	if blocked, _, _ := g.Hooks().PreToolUse(ctx, "mcp__browser__browser_navigate", inScope); blocked {
+		t.Fatal("in-scope MCP browser navigation was blocked")
+	}
+	outOfScope, _ := json.Marshal(map[string]any{
+		"url":    "https://outside.invalid/path",
+		"method": "GET",
+	})
+	if blocked, _, _ := g.Hooks().PreToolUse(ctx, "mcp__browser__browser_navigate", outOfScope); !blocked {
+		t.Fatal("out-of-scope MCP browser navigation was allowed")
+	}
+	nested, _ := json.Marshal(map[string]any{
+		"targets": []any{"https://example.com/a", "https://evil.example/b"},
+	})
+	if blocked, _, _ := g.Hooks().PreToolUse(ctx, "mcp__custom__scan", nested); !blocked {
+		t.Fatal("out-of-scope target nested in MCP args was allowed")
+	}
+	noHost, _ := json.Marshal(map[string]any{"task_id": "7", "agent_key": "worker"})
+	if blocked, _, _ := g.Hooks().PreToolUse(ctx, "mcp__custom__status", noHost); blocked {
+		t.Fatal("hostless MCP metadata call was blocked")
+	}
+}

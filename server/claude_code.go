@@ -141,6 +141,7 @@ func (s *Server) runClaudeInvocation(ctx context.Context, inv claudeInvocation) 
 		return claudecode.Result{}, "", err
 	}
 	var mcpConfig map[string]any
+	var scopeHook map[string]any
 	builtinTools := append([]string(nil), claudecode.BuiltinTools...)
 	var mcpToolNames []string
 	if inv.TaskID > 0 {
@@ -164,11 +165,15 @@ func (s *Server) runClaudeInvocation(ctx context.Context, inv claudeInvocation) 
 				},
 			},
 		}
+		scopeURL := strings.TrimRight(mcpURL, "/") + "/scope-check"
 		// Only tools the token+tool_policy allow are advertised to the CLI.
 		for _, tool := range s.mcpTools() {
 			if s.mcpToolAllowed(tok, tool) {
 				mcpToolNames = append(mcpToolNames, tool.Name)
 			}
+		}
+		scopeHook = map[string]any{
+			"url": scopeURL, "token": plaintext, "task_id": strconv.FormatInt(inv.TaskID, 10),
 		}
 	}
 	// Filter CLI built-ins through the agent's tool policy (if any).
@@ -225,8 +230,18 @@ func (s *Server) runClaudeInvocation(ctx context.Context, inv claudeInvocation) 
 		}
 	}
 	maxBudget := inv.MaxBudgetUSD
-	if maxBudget <= 0 {
-		maxBudget = s.claudeRemainingBudget(inv.TaskID)
+	if maxBudget <= 0 && inv.TaskID > 0 {
+		remaining, bounded, budgetErr := s.claudeRemainingBudget(inv.TaskID)
+		if budgetErr != nil {
+			return claudecode.Result{}, "", fmt.Errorf("读取任务预算失败: %w", budgetErr)
+		}
+		if bounded {
+			if remaining <= 0 {
+				s.pauseTaskForBudget(strconv.FormatInt(inv.TaskID, 10), "Claude Code 任务预算已用尽")
+				return claudecode.Result{}, "", fmt.Errorf("任务 USD 预算已用尽，Claude Code 调用已阻止")
+			}
+			maxBudget = remaining
+		}
 	}
 	taskArg := ""
 	if inv.TaskID > 0 {
@@ -255,6 +270,9 @@ func (s *Server) runClaudeInvocation(ctx context.Context, inv claudeInvocation) 
 	}
 	if maxBudget > 0 {
 		args["max_budget_usd"] = maxBudget
+	}
+	if scopeHook != nil {
+		args["scope_hook"] = scopeHook
 	}
 	started, err := s.claudeRunnerCall(ctx, "claude_run", args)
 	if err != nil {
@@ -331,39 +349,11 @@ done:
 }
 
 // claudeRemainingBudget is the stricter of the task total / daily remaining USD.
-// 0 means no configured budget.
-func (s *Server) claudeRemainingBudget(taskID int64) float64 {
-	if taskID <= 0 || s.m == nil || s.m.pg == nil {
-		return 0
-	}
-	t, err := s.m.pg.GetTask(taskID)
-	if err != nil || t == nil {
-		return 0
-	}
-	limits := []float64{}
-	if t.BudgetUSD > 0 {
-		if used, err := s.m.pg.LLMTaskCostUSD(strconv.FormatInt(taskID, 10)); err == nil {
-			limits = append(limits, t.BudgetUSD-used)
-		}
-	}
-	if t.DailyBudgetUSD > 0 {
-		if used, err := s.m.pg.LLMTaskDailyCostUSD(strconv.FormatInt(taskID, 10), time.Now().UTC()); err == nil {
-			limits = append(limits, t.DailyBudgetUSD-used)
-		}
-	}
-	if len(limits) == 0 {
-		return 0
-	}
-	rem := limits[0]
-	for _, v := range limits[1:] {
-		if v < rem {
-			rem = v
-		}
-	}
-	if rem < 0.01 {
-		return 0
-	}
-	return rem
+// bounded=false means the task has no configured USD budget. A bounded result
+// with remaining<=0 must be rejected by the caller (never converted to 0 means
+// unlimited). The old "< $0.01 => 0" behavior silently removed the cap.
+func (s *Server) claudeRemainingBudget(taskID int64) (remaining float64, bounded bool, err error) {
+	return s.taskBudgetRemaining(taskID)
 }
 
 // recordClaudeUsage writes the unified cost ledger row for one Claude CLI run.

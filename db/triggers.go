@@ -29,9 +29,11 @@ type AgentTrigger struct {
 	TaskCreateMessage  string     `json:"task_create_message"`
 	ToolNames          []string   `json:"tool_names"` // 选中的工具 key 列表(DB 存 JSON 文本)
 	LastFire           *time.Time `json:"last_fire,omitempty"`
+	CompanyID          int64      `json:"company_id"` // 0 = all companies
+	TaskID             int64      `json:"task_id"`    // 0 = all tasks
 }
 
-const triggerCols = `id, agent_key, enabled, interval_sec, on_finding, on_goal_met, on_task_timeout, on_tool_call, on_task_create, interval_message, finding_message, goal_message, task_timeout_message, tool_call_message, task_create_message, tool_names, last_fire`
+const triggerCols = `id, agent_key, enabled, interval_sec, on_finding, on_goal_met, on_task_timeout, on_tool_call, on_task_create, interval_message, finding_message, goal_message, task_timeout_message, tool_call_message, task_create_message, tool_names, last_fire, company_id, task_id`
 
 // marshalToolNames encodes the tool-key list as JSON text for the tool_names column.
 // A nil/empty list stores "" (not "null"/"[]") so the column default stays clean.
@@ -51,7 +53,7 @@ func scanTrigger(sc interface{ Scan(...any) error }) (*AgentTrigger, error) {
 	var lf sql.NullTime
 	var toolNames string
 	if err := sc.Scan(&t.ID, &t.AgentKey, &t.Enabled, &t.IntervalSec, &t.OnFinding, &t.OnGoalMet, &t.OnTaskTimeout, &t.OnToolCall, &t.OnTaskCreate,
-		&t.IntervalMessage, &t.FindingMessage, &t.GoalMessage, &t.TaskTimeoutMessage, &t.ToolCallMessage, &t.TaskCreateMessage, &toolNames, &lf); err != nil {
+		&t.IntervalMessage, &t.FindingMessage, &t.GoalMessage, &t.TaskTimeoutMessage, &t.ToolCallMessage, &t.TaskCreateMessage, &toolNames, &lf, &t.CompanyID, &t.TaskID); err != nil {
 		return nil, err
 	}
 	t.ToolNames = []string{}
@@ -67,18 +69,18 @@ func scanTrigger(sc interface{ Scan(...any) error }) (*AgentTrigger, error) {
 // CreateTrigger inserts a trigger for agentKey and returns it.
 func (d *DB) CreateTrigger(t *AgentTrigger) (*AgentTrigger, error) {
 	row := d.QueryRow(`
-INSERT INTO agent_triggers(agent_key, enabled, interval_sec, on_finding, on_goal_met, on_task_timeout, on_tool_call, on_task_create, interval_message, finding_message, goal_message, task_timeout_message, tool_call_message, task_create_message, tool_names)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING `+triggerCols,
+INSERT INTO agent_triggers(agent_key, enabled, interval_sec, on_finding, on_goal_met, on_task_timeout, on_tool_call, on_task_create, interval_message, finding_message, goal_message, task_timeout_message, tool_call_message, task_create_message, tool_names, company_id, task_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING `+triggerCols,
 		t.AgentKey, t.Enabled, t.IntervalSec, t.OnFinding, t.OnGoalMet, t.OnTaskTimeout, t.OnToolCall, t.OnTaskCreate,
-		t.IntervalMessage, t.FindingMessage, t.GoalMessage, t.TaskTimeoutMessage, t.ToolCallMessage, t.TaskCreateMessage, marshalToolNames(t.ToolNames))
+		t.IntervalMessage, t.FindingMessage, t.GoalMessage, t.TaskTimeoutMessage, t.ToolCallMessage, t.TaskCreateMessage, marshalToolNames(t.ToolNames), t.CompanyID, t.TaskID)
 	return scanTrigger(row)
 }
 
 // UpdateTrigger updates a trigger's fields (not last_fire).
 func (d *DB) UpdateTrigger(t *AgentTrigger) error {
-	_, err := d.Exec(`UPDATE agent_triggers SET enabled=$2, interval_sec=$3, on_finding=$4, on_goal_met=$5, on_task_timeout=$6, on_tool_call=$7, on_task_create=$8, interval_message=$9, finding_message=$10, goal_message=$11, task_timeout_message=$12, tool_call_message=$13, task_create_message=$14, tool_names=$15 WHERE id=$1`,
+	_, err := d.Exec(`UPDATE agent_triggers SET enabled=$2, interval_sec=$3, on_finding=$4, on_goal_met=$5, on_task_timeout=$6, on_tool_call=$7, on_task_create=$8, interval_message=$9, finding_message=$10, goal_message=$11, task_timeout_message=$12, tool_call_message=$13, task_create_message=$14, tool_names=$15, company_id=$16, task_id=$17 WHERE id=$1`,
 		t.ID, t.Enabled, t.IntervalSec, t.OnFinding, t.OnGoalMet, t.OnTaskTimeout, t.OnToolCall, t.OnTaskCreate,
-		t.IntervalMessage, t.FindingMessage, t.GoalMessage, t.TaskTimeoutMessage, t.ToolCallMessage, t.TaskCreateMessage, marshalToolNames(t.ToolNames))
+		t.IntervalMessage, t.FindingMessage, t.GoalMessage, t.TaskTimeoutMessage, t.ToolCallMessage, t.TaskCreateMessage, marshalToolNames(t.ToolNames), t.CompanyID, t.TaskID)
 	return err
 }
 
@@ -153,6 +155,7 @@ type TaskEvent struct {
 	TaskID     int64  `json:"task_id"`
 	TaskDesc   string `json:"task_description"`
 	TaskGoal   string `json:"task_goal"`
+	CompanyID  int64  `json:"company_id"`
 	Summary    string `json:"summary"`     // finding summary / goal text
 	VulnClass  string `json:"vulnclass"`   // finding only
 	Severity   string `json:"severity"`    // finding only
@@ -166,7 +169,7 @@ type TaskEvent struct {
 // ordered by id (monotonic watermark → no double-fire).
 func (d *DB) NewFindingsSince(lastID int64) ([]TaskEvent, error) {
 	rows, err := d.Query(`
-SELECT n.id, t.id, t.description, t.goal, n.payload
+SELECT n.id, t.id, t.description, t.goal, COALESCE(t.company_id,0), n.payload
 FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
 WHERE n.kind='finding' AND n.id > $1 AND t.deleted_at IS NULL
 ORDER BY n.id`, lastID)
@@ -178,7 +181,7 @@ ORDER BY n.id`, lastID)
 	for rows.Next() {
 		var e TaskEvent
 		var payload []byte
-		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &payload); err != nil {
+		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &e.CompanyID, &payload); err != nil {
 			return nil, err
 		}
 		var p struct{ Summary, Vulnclass, Severity string }
@@ -193,7 +196,7 @@ ORDER BY n.id`, lastID)
 // ordered by id (monotonic watermark → no double-fire across restarts).
 func (d *DB) TimedOutTasksSince(lastID int64) ([]TaskEvent, error) {
 	rows, err := d.Query(`
-SELECT id, description, goal FROM tasks
+SELECT id, description, goal, COALESCE(company_id,0) FROM tasks
 WHERE status='timeout' AND deleted_at IS NULL AND id > $1
 ORDER BY id`, lastID)
 	if err != nil {
@@ -203,7 +206,7 @@ ORDER BY id`, lastID)
 	out := []TaskEvent{}
 	for rows.Next() {
 		var e TaskEvent
-		if err := rows.Scan(&e.NodeID, &e.TaskDesc, &e.TaskGoal); err != nil {
+		if err := rows.Scan(&e.NodeID, &e.TaskDesc, &e.TaskGoal, &e.CompanyID); err != nil {
 			return nil, err
 		}
 		e.TaskID = e.NodeID // task id doubles as NodeID for the watermark
@@ -218,7 +221,7 @@ ORDER BY id`, lastID)
 // agent runs are conversations, not tasks, so this never fires on its own output.
 func (d *DB) NewTasksSince(lastID int64) ([]TaskEvent, error) {
 	rows, err := d.Query(`
-SELECT id, description, goal FROM tasks
+SELECT id, description, goal, COALESCE(company_id,0) FROM tasks
 WHERE deleted_at IS NULL AND id > $1
 ORDER BY id`, lastID)
 	if err != nil {
@@ -228,7 +231,7 @@ ORDER BY id`, lastID)
 	out := []TaskEvent{}
 	for rows.Next() {
 		var e TaskEvent
-		if err := rows.Scan(&e.NodeID, &e.TaskDesc, &e.TaskGoal); err != nil {
+		if err := rows.Scan(&e.NodeID, &e.TaskDesc, &e.TaskGoal, &e.CompanyID); err != nil {
 			return nil, err
 		}
 		e.TaskID = e.NodeID // task id doubles as NodeID for the watermark
@@ -246,7 +249,7 @@ ORDER BY id`, lastID)
 // (conversation_activities), so a tool-call trigger never fires on its own output.
 func (d *DB) NewToolCallsSince(lastID int64) ([]TaskEvent, error) {
 	rows, err := d.Query(`
-SELECT r.id, t.id, t.description, t.goal, r.tool, COALESCE(u.detail,''), COALESCE(r.detail,''), r.is_error
+SELECT r.id, t.id, t.description, t.goal, COALESCE(t.company_id,0), r.tool, COALESCE(u.detail,''), COALESCE(r.detail,''), r.is_error
 FROM activity r
 JOIN tasks t ON t.exploration_id = r.exploration_id
 LEFT JOIN activity u ON u.exploration_id = r.exploration_id AND u.tool_use_id = r.tool_use_id AND u.kind='tool_use'
@@ -259,7 +262,7 @@ ORDER BY r.id`, lastID)
 	out := []TaskEvent{}
 	for rows.Next() {
 		var e TaskEvent
-		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &e.Tool, &e.ToolInput, &e.ToolOutput, &e.ToolIsErr); err != nil {
+		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &e.CompanyID, &e.Tool, &e.ToolInput, &e.ToolOutput, &e.ToolIsErr); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -271,7 +274,7 @@ ORDER BY r.id`, lastID)
 // ones it already fired for via the persisted fired-set).
 func (d *DB) MetGoals() ([]TaskEvent, error) {
 	rows, err := d.Query(`
-SELECT n.id, t.id, t.description, t.goal, n.payload
+SELECT n.id, t.id, t.description, t.goal, COALESCE(t.company_id,0), n.payload
 FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
 WHERE n.kind='goal' AND n.state='met' AND t.deleted_at IS NULL
 ORDER BY n.id`)
@@ -283,7 +286,7 @@ ORDER BY n.id`)
 	for rows.Next() {
 		var e TaskEvent
 		var payload []byte
-		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &payload); err != nil {
+		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &e.CompanyID, &payload); err != nil {
 			return nil, err
 		}
 		var p struct{ Text, Summary string }

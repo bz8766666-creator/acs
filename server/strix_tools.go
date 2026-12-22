@@ -282,6 +282,14 @@ func (s *Server) mcpStrixScan(ctx context.Context, token *db.APIToken, in json.R
 			return actool.Errorf(fmt.Sprintf("任务今日 Strix 扫描次数已达上限 %d；可用 force=true 跳过限额", policy.MaxScansPerDay)), nil
 		}
 	}
+	remaining, bounded, err := s.taskBudgetRemaining(taskID)
+	if err != nil {
+		return actool.Errorf("读取任务预算失败: " + err.Error()), nil
+	}
+	if bounded && remaining <= 0 {
+		s.pauseTaskForBudget(t.ID, "Strix 任务预算已用尽")
+		return actool.Errorf("任务 USD 预算已用尽，Strix 扫描已阻止"), nil
+	}
 	acquired, err := s.m.pg.AcquireStrixLock(ctx, lockKey, "", taskID, 4*time.Hour)
 	if err != nil {
 		return actool.Errorf("获取扫描锁失败: " + err.Error()), nil
@@ -297,6 +305,9 @@ func (s *Server) mcpStrixScan(ctx context.Context, token *db.APIToken, in json.R
 	maxBudget := policy.MaxBudgetUSD
 	if a.MaxBudgetUSD != nil && *a.MaxBudgetUSD > 0 {
 		maxBudget = *a.MaxBudgetUSD
+	}
+	if bounded && (maxBudget <= 0 || remaining < maxBudget) {
+		maxBudget = remaining
 	}
 	args := map[string]any{
 		"task_id": t.ID, "intent_id": mcpIDString(a.IntentID), "agent_key": token.AgentKey,

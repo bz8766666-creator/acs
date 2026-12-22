@@ -179,6 +179,7 @@ type triggeredRun struct {
 	taskGoal  string // 任务目标(任务级,同任务相同);合并时只渲染一次
 	mergeable bool   // true for finding/goal event triggers (merge by taskID)
 	multiTask bool   // true when mergeAllRuns combined events from multiple distinct tasks
+	fireID    int64  // durable trigger_fires.id; 0 = legacy direct fire
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string) *Server {
@@ -1270,6 +1271,7 @@ func (s *Server) Handler() http.Handler {
 	// satisfy both. The endpoint authenticates with access tokens only.
 	top := http.NewServeMux()
 	top.HandleFunc(mcpEndpointPath, s.serveMCP)
+	top.HandleFunc("/mcp/scope-check", s.serveClaudeScopeCheck)
 	top.Handle("/", s.requireBasicAuth(root))
 	return s.blockSandboxAdminAccess(top)
 }

@@ -770,14 +770,23 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 // merging by task / all / none); parallel → run each fire in its own concurrent
 // conversation up to trigger_max_parallel. Distinct agents always run concurrently.
 func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
-	s.startTriggeredRun(agentKey, title, message, taskID, mergeable, taskDesc, taskGoal, 0)
+	s.startTriggeredRun(agentKey, title, message, taskID, mergeable, taskDesc, taskGoal, 0, 0)
 }
 
 func (s *Server) StartTriggeredRunWithConversation(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string, conversationID int64) {
-	s.startTriggeredRun(agentKey, title, message, taskID, mergeable, taskDesc, taskGoal, conversationID)
+	s.startTriggeredRun(agentKey, title, message, taskID, mergeable, taskDesc, taskGoal, conversationID, 0)
 }
 
-func (s *Server) startTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string, conversationID int64) {
+// StartTriggeredFire resumes one row claimed from trigger_fires. Durable fires
+// never merge with other queue items: a fire has its own idempotent conversation.
+func (s *Server) StartTriggeredFire(f *db.TriggerFire) {
+	if f == nil {
+		return
+	}
+	s.startTriggeredRun(f.AgentKey, f.Title, f.Message, f.TaskID, false, f.TaskDesc, f.TaskGoal, 0, f.ID)
+}
+
+func (s *Server) startTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string, conversationID int64, fireID int64) {
 	if s.m.pg == nil || s.chatAgentRef() == nil {
 		return
 	}
@@ -853,17 +862,21 @@ func (s *Server) runAndPump(agentKey string, item triggeredRun) {
 // Caller holds queueMu.
 func (s *Server) nextTriggerRun(agentKey string, cfg triggerBehavior) triggeredRun {
 	q := s.triggerQ[agentKey]
-	if q[0].conversationID > 0 || cfg.runMode == "parallel" || cfg.mergeMode == "none" {
+	if q[0].conversationID > 0 || q[0].fireID > 0 || cfg.runMode == "parallel" || cfg.mergeMode == "none" {
 		s.triggerQ[agentKey] = q[1:]
 		return q[0]
 	}
 	hasManual := false
+	hasDurable := false
 	for _, item := range q {
 		if item.conversationID > 0 {
 			hasManual = true
 		}
+		if item.fireID > 0 {
+			hasDurable = true
+		}
 	}
-	if cfg.mergeMode == "all" && !hasManual {
+	if cfg.mergeMode == "all" && !hasManual && !hasDurable {
 		s.triggerQ[agentKey] = q[:0:0]
 		return mergeAllRuns(q)
 	}
@@ -876,7 +889,7 @@ func (s *Server) nextTriggerRun(agentKey string, cfg triggerBehavior) triggeredR
 	group := []triggeredRun{head}
 	rest := q[:0:0] // keep non-matching items in order
 	for _, it := range q[1:] {
-		if it.conversationID == 0 && it.mergeable && it.taskID == head.taskID {
+		if it.conversationID == 0 && it.fireID == 0 && it.mergeable && it.taskID == head.taskID {
 			group = append(group, it)
 		} else {
 			rest = append(rest, it)
@@ -993,6 +1006,9 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 			if item.conversationID > 0 {
 				_, _ = s.m.pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error=$2 WHERE conversation_id=$1`, item.conversationID, fmt.Sprint(r))
 			}
+			if item.fireID > 0 {
+				_ = s.m.pg.SetTriggerFireStatus(context.Background(), item.fireID, "failed", "trigger run panicked: "+fmt.Sprint(r))
+			}
 			log.Printf("[trigger] run for %s panicked: %v", item.agentKey, r)
 		}
 	}()
@@ -1002,12 +1018,27 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	if item.conversationID > 0 {
 		c, err = pg.GetConversation(item.conversationID)
 		_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='running' WHERE conversation_id=$1`, item.conversationID)
+	} else if item.fireID > 0 {
+		var created bool
+		c, created, err = pg.CreateConversationForTriggerFire(item.agentKey, firstLine(item.title, 60), item.fireID)
+		if err == nil && !created {
+			// This fire was already materialised before a previous process died.
+			// Do not append the message or run the conversation a second time.
+			_ = pg.SetTriggerFireStatus(context.Background(), item.fireID, "done", "")
+			return
+		}
+		if err == nil {
+			err = pg.SetTriggerFireStatus(context.Background(), item.fireID, "running", "")
+		}
 	} else {
 		c, err = pg.CreateConversation(item.agentKey, firstLine(item.title, 60), nil)
 	}
 	if err != nil || c == nil {
 		if item.conversationID > 0 {
 			_, _ = pg.Exec(`UPDATE finding_case_review_runs SET state='failed',error='整理会话不可用' WHERE conversation_id=$1`, item.conversationID)
+		}
+		if item.fireID > 0 {
+			_ = pg.SetTriggerFireStatus(context.Background(), item.fireID, "failed", "create triggered conversation failed: "+fmt.Sprint(err))
 		}
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return
@@ -1037,9 +1068,15 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 			// Triggered one-shot sessions (no bound task) do not need to sit idle for 20m.
 			mgr.RequestIdleStop(target)
 		}
+		if item.fireID > 0 {
+			_ = pg.SetTriggerFireStatus(context.Background(), item.fireID, "done", "")
+		}
 		return
 	}
 	s.runConversationSyncWithTask(c, msg, busyKey, item.taskID)
+	if item.fireID > 0 {
+		_ = pg.SetTriggerFireStatus(context.Background(), item.fireID, "done", "")
+	}
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).
