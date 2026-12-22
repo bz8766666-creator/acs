@@ -107,6 +107,15 @@ func (s *Server) getGatewayPolicy(w http.ResponseWriter, r *http.Request) {
 				taskIDs[ci.OwnerID] = struct{}{}
 			}
 		}
+		// Strix sandbox containers run on the same artex-sandbox network and
+		// carry strix-run-id. Map them to their task so the transparent gateway
+		// applies the same task_scope egress rules as native sandboxes.
+		for ip, taskID := range s.strixGatewayContainerIPs(r.Context(), mgr) {
+			snap.ContainerIPs[ip] = traffic.SourceIdentity{
+				Scope: string(sandbox.ScopeTask), OwnerID: taskID, SrcIP: ip,
+			}
+			taskIDs[taskID] = struct{}{}
+		}
 		if s.egressBlacklistSyncAssetEnabled() && s.m.pg != nil && len(taskIDs) > 0 {
 			snap.TaskRules = make(map[string][]traffic.EgressBlacklistRule, len(taskIDs))
 			for tid := range taskIDs {
