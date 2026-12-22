@@ -338,6 +338,10 @@ jobs:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
+    env:
+      # The per-arch image is a single-child OCI index. Trivy would otherwise
+      # default to linux/amd64 and fail to resolve the arm64 child.
+      TRIVY_PLATFORM: linux/${{ matrix.arch }}
     services:
       postgres:
         image: postgres:16-alpine
