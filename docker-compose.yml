@@ -195,7 +195,7 @@ services:
       STRIX_DOCKER_PROXY_SOCKET: "/var/run/docker.sock"
       STRIX_DOCKER_PROXY_TOKEN: ${STRIX_DOCKER_PROXY_TOKEN:?T3.1 需要 STRIX_DOCKER_PROXY_TOKEN，请补全 .env}
       STRIX_HOST_JOB_ROOT: ${ARTEX_HOST_DATA_DIR:?新版配置尚未补全}/strix/jobs
-      STRIX_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-strix-sandbox}
+      STRIX_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-artex-sandbox}
       STRIX_KALI_IMAGE: ${STRIX_KALI_IMAGE:-cairn/strix-kali@sha256:7d290ac180af295a9e45265c76341acafe2f2b64d52d757180c1d9781417da7a}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -239,8 +239,8 @@ services:
       STRIX_JOB_TTL: ${STRIX_JOB_TTL:-24h}
       STRIX_DOCKER_HOST: "http://docker-socket-proxy-strix:2375"
       STRIX_DOCKER_PROXY_TOKEN: ${STRIX_DOCKER_PROXY_TOKEN:?T3.1 需要 STRIX_DOCKER_PROXY_TOKEN，请补全 .env}
-      STRIX_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-strix-sandbox}
-      STRIX_DOCKER_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-strix-sandbox}
+      STRIX_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-artex-sandbox}
+      STRIX_DOCKER_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-artex-sandbox}
       STRIX_KALI_IMAGE: ${STRIX_KALI_IMAGE:-cairn/strix-kali@sha256:7d290ac180af295a9e45265c76341acafe2f2b64d52d757180c1d9781417da7a}
       STRIX_CLI: ${STRIX_CLI:-/opt/strix/.venv/bin/strix}
       HOME: /tmp
@@ -387,7 +387,7 @@ networks:
     name: artex-strix-egress
     driver: bridge
   strix-sandbox:
-    name: ${STRIX_SANDBOX_NETWORK:-strix-sandbox}
+    name: ${STRIX_SANDBOX_NETWORK:-artex-sandbox}
     driver: bridge
     driver_opts:
       # Strix 沙箱与 ARTEX 沙箱使用不同网桥；同样禁止容器间互通。

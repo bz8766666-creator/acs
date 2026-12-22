@@ -377,8 +377,8 @@ func (p *Proxy) handleNetworkCreate(w http.ResponseWriter, r *http.Request, verP
 func (p *Proxy) handleContainerList(w http.ResponseWriter, r *http.Request, verPrefix string) {
 	q := r.URL.Query()
 	rawFilters := strings.TrimSpace(q.Get("filters"))
-	if rawFilters == "" || !filtersRequireManagedLabel(rawFilters) {
-		writeDockerErr(w, http.StatusForbidden, "forbidden: container listing requires artex.managed=true label filter")
+	if rawFilters == "" || (!filtersRequireManagedLabel(rawFilters) && !filtersRequireStrixRunLabel(rawFilters)) {
+		writeDockerErr(w, http.StatusForbidden, "forbidden: container listing requires artex.managed=true or strix-run-id label filter")
 		return
 	}
 	outQ := url.Values{}
@@ -393,6 +393,30 @@ func (p *Proxy) handleContainerList(w http.ResponseWriter, r *http.Request, verP
 	}
 	outQ.Set("filters", rawFilters)
 	p.forwardSimple(w, r, verPrefix+"/containers/json", outQ.Encode())
+}
+
+// filtersRequireStrixRunLabel allows the control plane to read only the
+// labelled Strix sandbox containers for task-scope egress attribution. It is
+// intentionally narrow: a generic container list (without this label) is still
+// forbidden.
+func filtersRequireStrixRunLabel(raw string) bool {
+	var mapList map[string][]string
+	if err := json.Unmarshal([]byte(raw), &mapList); err == nil {
+		for _, v := range mapList["label"] {
+			if v == "strix-run-id" || strings.HasPrefix(v, "strix-run-id=") {
+				return true
+			}
+		}
+	}
+	var mapObj map[string]map[string]bool
+	if err := json.Unmarshal([]byte(raw), &mapObj); err == nil {
+		for k, ok := range mapObj["label"] {
+			if ok && (k == "strix-run-id" || strings.HasPrefix(k, "strix-run-id=")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func filtersRequireManagedLabel(raw string) bool {
