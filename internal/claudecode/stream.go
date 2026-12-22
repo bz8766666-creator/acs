@@ -176,6 +176,16 @@ var BuiltinTools = []string{
 	"WebFetch", "WebSearch", "TodoWrite", "Task",
 }
 
+// SafeBuiltinTools excludes tools that can make arbitrary outbound requests.
+// They are fail-closed by default for runtime=claudecode: an agent that really
+// needs Bash/WebFetch/WebSearch must opt in explicitly through tool_policy.
+// When opted in, the per-run PreToolUse hook still checks task_scope.
+var SafeBuiltinTools = []string{
+	"Read", "Grep", "Glob", "Write", "Edit", "TodoWrite", "Task",
+}
+
+var NetworkBuiltinTools = []string{"Bash", "WebFetch", "WebSearch"}
+
 // MCPToolName maps an ARTEX gateway tool to Claude CLI's MCP tool name.
 func MCPToolName(server, tool string) string {
 	return "mcp__" + server + "__" + tool

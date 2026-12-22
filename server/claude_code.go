@@ -142,7 +142,9 @@ func (s *Server) runClaudeInvocation(ctx context.Context, inv claudeInvocation) 
 	}
 	var mcpConfig map[string]any
 	var scopeHook map[string]any
-	builtinTools := append([]string(nil), claudecode.BuiltinTools...)
+	// Fail closed: network-capable CLI built-ins are not exposed unless the
+	// agent explicitly opts in through its tool_policy.
+	builtinTools := append([]string(nil), claudecode.SafeBuiltinTools...)
 	var mcpToolNames []string
 	if inv.TaskID > 0 {
 		if !s.m.pg.GetBool(db.SettingMCPServerEnabled, false) {
@@ -179,8 +181,9 @@ func (s *Server) runClaudeInvocation(ctx context.Context, inv claudeInvocation) 
 	// Filter CLI built-ins through the agent's tool policy (if any).
 	if a, err := s.m.pg.GetAgentByKey(inv.AgentKey); err == nil && a != nil {
 		if policy, perr := agentruntime.ParseToolPolicy([]byte(a.ToolPolicy)); perr == nil && !policy.Empty() {
-			filtered := builtinTools[:0]
-			for _, name := range builtinTools {
+			all := append(append([]string(nil), claudecode.SafeBuiltinTools...), claudecode.NetworkBuiltinTools...)
+			filtered := all[:0]
+			for _, name := range all {
 				if policy.Allows(name) {
 					filtered = append(filtered, name)
 				}

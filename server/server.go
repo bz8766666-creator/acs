@@ -1187,6 +1187,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/skills/missing", s.fsMissingSkills)   // 未命中(想调但不存在)的 skill 名
 	mux.HandleFunc("GET /api/skills/{name}/usage", s.fsSkillUsage) // 单个 skill 的最近调用
 	mux.HandleFunc("PUT /api/skills/{name}/meta", s.fsUpdateSkillMeta)
+	mux.HandleFunc("GET /api/skills/{name}/versions", s.listSkillVersionsHTTP)
+	mux.HandleFunc("POST /api/skills/{name}/versions/{id}/restore", s.restoreSkillVersionHTTP)
 	mux.HandleFunc("POST /api/skills/{name}/dirs", s.fsCreateDir)
 	mux.HandleFunc("GET /api/skills/{name}/files", s.fsListFiles)
 	// {file...} captures path segments including slashes (e.g. scripts/extract.py)

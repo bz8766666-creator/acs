@@ -25,6 +25,7 @@ jobs:
       claude_runner_image: ${{ steps.version.outputs.claude_runner_image }}
       strix_runner_image: ${{ steps.version.outputs.strix_runner_image }}
       cairn_sidecar_image: ${{ steps.version.outputs.cairn_sidecar_image }}
+      strix_kali_image: ${{ steps.version.outputs.strix_kali_image }}
     steps:
       - name: Validate release version
         id: version
@@ -34,6 +35,7 @@ jobs:
           ARTEX_CLAUDE_RUNNER_IMAGE: ${{ vars.ARTEX_CLAUDE_RUNNER_IMAGE || 'ruoji6/claude-runner' }}
           ARTEX_STRIX_RUNNER_IMAGE: ${{ vars.ARTEX_STRIX_RUNNER_IMAGE || 'ruoji6/strix-runner' }}
           ARTEX_CAIRN_SIDECAR_IMAGE: ${{ vars.ARTEX_CAIRN_SIDECAR_IMAGE || 'ruoji6/cairn-sidecar' }}
+          ARTEX_STRIX_KALI_IMAGE: ${{ vars.ARTEX_STRIX_KALI_IMAGE || 'ruoji6/strix-kali' }}
           ARTEX_RELEASE_SIGNING_KEY: ${{ secrets.ARTEX_RELEASE_SIGNING_KEY }}
           ARTEX_UPDATE_SIGNING_PUBLIC_KEY: ${{ vars.ARTEX_UPDATE_SIGNING_PUBLIC_KEY }}
         run: |
@@ -48,7 +50,8 @@ jobs:
           for spec in \
             "ARTEX_CLAUDE_RUNNER_IMAGE=${ARTEX_CLAUDE_RUNNER_IMAGE}" \
             "ARTEX_STRIX_RUNNER_IMAGE=${ARTEX_STRIX_RUNNER_IMAGE}" \
-            "ARTEX_CAIRN_SIDECAR_IMAGE=${ARTEX_CAIRN_SIDECAR_IMAGE}"; do
+            "ARTEX_CAIRN_SIDECAR_IMAGE=${ARTEX_CAIRN_SIDECAR_IMAGE}" \
+            "ARTEX_STRIX_KALI_IMAGE=${ARTEX_STRIX_KALI_IMAGE}"; do
             name="${spec%%=*}"
             value="${spec#*=}"
             if [[ ! "$value" =~ ^[a-z0-9][a-z0-9_-]*/[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
@@ -63,6 +66,7 @@ jobs:
             "$ARTEX_CLAUDE_RUNNER_IMAGE"
             "$ARTEX_STRIX_RUNNER_IMAGE"
             "$ARTEX_CAIRN_SIDECAR_IMAGE"
+            "$ARTEX_STRIX_KALI_IMAGE"
           )
           for ((i = 0; i < ${#repos[@]}; i++)); do
             for ((j = i + 1; j < ${#repos[@]}; j++)); do
@@ -95,6 +99,7 @@ jobs:
             echo "claude_runner_image=$ARTEX_CLAUDE_RUNNER_IMAGE"
             echo "strix_runner_image=$ARTEX_STRIX_RUNNER_IMAGE"
             echo "cairn_sidecar_image=$ARTEX_CAIRN_SIDECAR_IMAGE"
+            echo "strix_kali_image=$ARTEX_STRIX_KALI_IMAGE"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,6 +271,7 @@ jobs:
           DOCKER_IMAGE: ${{ vars.ARTEX_DOCKER_IMAGE }}
           CLAUDE_RUNNER_IMAGE: ${{ needs.prepare.outputs.claude_runner_image }}
           STRIX_RUNNER_IMAGE: ${{ needs.prepare.outputs.strix_runner_image }}
+          STRIX_KALI_IMAGE: ${{ needs.prepare.outputs.strix_kali_image }}
           CAIRN_SIDECAR_IMAGE: ${{ needs.prepare.outputs.cairn_sidecar_image }}
         run: |
           version="${RELEASE_TAG#v}"
@@ -286,6 +292,7 @@ jobs:
           - 沙箱执行环境：\`${DOCKER_IMAGE}-sandbox:${RELEASE_TAG}\`（同时提供 \`latest\`）
           - Claude CLI runner：\`${CLAUDE_RUNNER_IMAGE}:${RELEASE_TAG}\`（同时提供 \`latest\`）
           - Strix runner：\`${STRIX_RUNNER_IMAGE}:${RELEASE_TAG}\`（同时提供 \`latest\`）
+          - Strix Kali 沙箱：\`${STRIX_KALI_IMAGE}:${RELEASE_TAG}\`（同时提供 \`latest\`）
           - Cairn sidecar（迁移期只读）：\`${CAIRN_SIDECAR_IMAGE}:${RELEASE_TAG}\`（同时提供 \`latest\`）
 
           程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 \`SHA256SUMS\` 与 Ed25519 签名 \`SHA256SUMS.sig\`。部署、容器沙箱升级与在线更新说明见本仓库 README。
@@ -485,6 +492,23 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           format: table
+      - name: Build and push Strix Kali architecture image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: deploy/strix/kali
+          file: deploy/strix/kali/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          build-args: |
+            BASE=ghcr.io/usestrix/strix-sandbox@sha256:3f1bf575830745935d8102aadcf70de66e4c3df174ecc375c715c51bf81ca719
+          tags: ${{ needs.prepare.outputs.strix_kali_image }}:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.tag }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.licenses=AGPL-3.0
+          cache-from: type=gha,scope=docker-strix-kali-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-strix-kali-${{ matrix.arch }}
       - name: Build and push Strix runner architecture image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -614,6 +638,7 @@ jobs:
           IMAGE: ${{ vars.ARTEX_DOCKER_IMAGE }}
           CLAUDE_RUNNER_IMAGE: ${{ needs.prepare.outputs.claude_runner_image }}
           STRIX_RUNNER_IMAGE: ${{ needs.prepare.outputs.strix_runner_image }}
+          STRIX_KALI_IMAGE: ${{ needs.prepare.outputs.strix_kali_image }}
           CAIRN_SIDECAR_IMAGE: ${{ needs.prepare.outputs.cairn_sidecar_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |

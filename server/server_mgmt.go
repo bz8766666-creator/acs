@@ -1245,6 +1245,10 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if _, err := s.snapshotSkillVersion(name, "before metadata update"); err != nil {
+		writeErr(w, 500, "create skill version: "+err.Error())
+		return
+	}
 	if err := os.WriteFile(skillMD, updated, 0o644); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -1508,6 +1512,10 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if overwrite {
+		if _, err := s.snapshotSkillVersion(name, "before zip upload"); err != nil {
+			writeErr(w, 500, "create skill version: "+err.Error())
+			return
+		}
 		_ = os.RemoveAll(skillPath)
 	}
 	if err := os.Rename(tmp, skillPath); err != nil {
@@ -1536,6 +1544,10 @@ func (s *Server) fsDeleteSkill(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validSkillName(name) {
 		writeErr(w, 400, "invalid skill name")
+		return
+	}
+	if _, err := s.snapshotSkillVersion(name, "before skill delete"); err != nil {
+		writeErr(w, 500, "create skill version: "+err.Error())
 		return
 	}
 	if err := pg.DeleteSkillVisibility(name); err != nil {
@@ -1713,6 +1725,10 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "skill not found")
 		return
 	}
+	if _, err := s.snapshotSkillVersion(name, "before file write: "+file); err != nil {
+		writeErr(w, 500, "create skill version: "+err.Error())
+		return
+	}
 	fullPath := filepath.Join(skillPath, file)
 	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
@@ -1770,6 +1786,10 @@ func (s *Server) fsDeletePath(w http.ResponseWriter, r *http.Request) {
 	fullPath := filepath.Join(s.skillDir, name, file)
 	if _, err := os.Stat(fullPath); os.IsNotExist(err) {
 		writeErr(w, 404, "not found")
+		return
+	}
+	if _, err := s.snapshotSkillVersion(name, "before file delete: "+file); err != nil {
+		writeErr(w, 500, "create skill version: "+err.Error())
 		return
 	}
 	if err := os.RemoveAll(fullPath); err != nil {
