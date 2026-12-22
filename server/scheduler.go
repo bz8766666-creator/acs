@@ -18,7 +18,6 @@ import (
 // (StartTriggeredRun): fires for the same agent run one at a time in FIFO order,
 // distinct agents still run concurrently. State is persisted (per-trigger last_fire
 // + finding watermark + fired-goal set) so a restart resumes without double-firing.
-// Triggers only attach to CUSTOM agents.
 type Scheduler struct {
 	s         *Server
 	pg        *db.DB

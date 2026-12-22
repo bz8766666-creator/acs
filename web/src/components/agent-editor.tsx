@@ -369,8 +369,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const showInteractiveShell = agentKey !== "goals";
   // 每个 agent(含 goals/mainagent)都跑在某个 LLM 上,故「默认模型」绑定对所有 agent 开放。
   const showLLM = true;
-  // triggers (P3) only attach to custom agents.
-  const isCustom = !!detail && !detail.agent?.builtin;
 
   return (
     <Tabs defaultValue="prompt" className="flex min-h-0 flex-1 flex-col">
@@ -380,7 +378,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         <TabsTrigger value="mcp">MCP</TabsTrigger>
         <TabsTrigger value="skill">Skill</TabsTrigger>
         <TabsTrigger value="tools">Tools</TabsTrigger>
-        {isCustom && <TabsTrigger value="triggers">{ui("screen.250bf9d56316ae")}</TabsTrigger>}
+        <TabsTrigger value="triggers">{ui("screen.250bf9d56316ae")}</TabsTrigger>
       </TabsList>
 
       {/* 配置 + 提示词 */}
@@ -934,12 +932,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         </div>
       </TabsContent>
 
-      {/* 触发(P3, 仅自定义 agent) */}
-      {isCustom && (
-        <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-          <AgentTriggersTab agentKey={agentKey} agent={detail?.agent} />
-        </TabsContent>
-      )}
+      {/* 触发(P3, 所有 agent 均可使用; 内置 agent 也可绑定) */}
+      <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+        <AgentTriggersTab agentKey={agentKey} agent={detail?.agent} />
+      </TabsContent>
     </Tabs>
   );
 }
@@ -998,7 +994,7 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
   );
 }
 
-// AgentTriggersTab manages a custom agent's P3 triggers: list + add + delete.
+// AgentTriggersTab manages an agent's P3 triggers: list + add + delete.
 // Each trigger fires (定时/发现finding/目标达成/任务超时/工具调用，可多选) → a new conversation runs
 // in parallel with the base user message + auto context appended by the backend.
 function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent }) {
