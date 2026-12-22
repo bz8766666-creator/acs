@@ -37,6 +37,7 @@ COPY --from=node-stage /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-stage /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && npm install -g --no-audit --no-fund npm@11.21.3 \
     && node --version && npm --version
 
 # 预装 Playwright MCP 与 CLI 及 Chromium（直接装到全局路径供非 root 用户运行，
