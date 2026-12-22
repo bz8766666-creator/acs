@@ -1185,6 +1185,13 @@ export interface NotificationDelivery {
 }
 
 // ---- LLM config ----
+
+export interface LLMRoutingPolicy {
+  id: number;
+  name: string;
+  description?: string;
+}
+
 export interface LLMProfile {
   id: string;
   name: string;

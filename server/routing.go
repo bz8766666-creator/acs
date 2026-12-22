@@ -184,8 +184,8 @@ func (s *Server) recordRoutingOutcome(policy *db.LLMRoutingPolicy, taskID, inten
 
 // routingSelectionProvider is the current() helper for a task-level policy. It
 // returns (provider, cfg, error) and knows how to persist the outcome itself.
-func (r *taskLLMRuntime) routingSelectionProvider(task *Task, pt *db.Task, intentID int64) (llm.Provider, agent.Config, bool, error) {
-	policy, tier, critical, reason, _, err := r.s.currentRoutingSelection(taskIDOf(pt), intentID, r.agentKey, *pt.RoutingPolicyID, task)
+func (r *taskLLMRuntime) routingSelectionProvider(task *Task, pt *db.Task, intentID int64, policyID int64) (llm.Provider, agent.Config, bool, error) {
+	policy, tier, critical, reason, _, err := r.s.currentRoutingSelection(taskIDOf(pt), intentID, r.agentKey, policyID, task)
 	if err != nil {
 		return nil, agent.Config{}, false, err
 	}

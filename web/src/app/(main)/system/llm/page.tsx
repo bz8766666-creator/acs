@@ -27,7 +27,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
+import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride, LLMRoutingPolicy } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
@@ -854,6 +854,8 @@ export default function LLMPage() {
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [pool, setPool] = React.useState<LLMPoolStatus | null>(null);
   const [poolOpen, setPoolOpen] = React.useState(false);
+  const [routingPolicies, setRoutingPolicies] = React.useState<LLMRoutingPolicy[]>([]);
+  const [defaultRoutingPolicy, setDefaultRoutingPolicy] = React.useState(0);
   // 抽屉的开关和内容分开存：关闭时 editing 保持不变，否则关闭动画期间标题会从
   // 「编辑 X」闪成「新建」。editing = null 表示新建。
   const [editOpen, setEditOpen] = React.useState(false);
@@ -874,6 +876,13 @@ export default function LLMPage() {
   const load = React.useCallback(async () => {
     try {
       setProfiles(await api.llmProfiles());
+    } catch {
+      /* ignore */
+    }
+    try {
+      const [ps, def] = await Promise.all([api.llmRoutingPolicies(), api.defaultRoutingPolicy()]);
+      setRoutingPolicies(ps);
+      setDefaultRoutingPolicy(def.policy_id ?? 0);
     } catch {
       /* ignore */
     }
@@ -915,6 +924,16 @@ export default function LLMPage() {
     }
   }
 
+  async function saveDefaultRoutingPolicy() {
+    try {
+      const res = await api.setDefaultRoutingPolicy(defaultRoutingPolicy);
+      setDefaultRoutingPolicy(res.policy_id ?? defaultRoutingPolicy);
+      toast.success("默认智能路由策略已保存");
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  }
+
   const poolOn = pool?.enabled ?? false;
 
   return (
@@ -942,6 +961,7 @@ export default function LLMPage() {
       <Tabs defaultValue="profiles" className="flex-1">
         <TabsList>
           <TabsTrigger value="profiles">{ui("screen.8cbcf741e727db")}</TabsTrigger>
+          <TabsTrigger value="routing">路由</TabsTrigger>
           <TabsTrigger value="retry">{ui("screen.939dba970cbff9")}</TabsTrigger>
         </TabsList>
 
@@ -1057,6 +1077,49 @@ export default function LLMPage() {
                 {ui("screen.39aa348a5b607d")}
               </div>
             )}
+          </div>
+        </TabsContent>
+
+        <TabsContent value="routing" className="mt-4">
+          <div className="grid gap-3">
+            <Card>
+              <CardContent className="grid gap-3 p-4">
+                <div>
+                  <div className="font-medium text-sm">默认智能路由策略</div>
+                  <p className="text-muted-foreground text-xs leading-relaxed">
+                    任务未显式指定路由策略且没有任务级 LLM 链时使用；Agent 绑定和任务级策略始终优先。仅作用于任务运行
+                    （含 Claude runtime），非任务聊天仍使用全局配置。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="grid gap-1">
+                    <Label>策略</Label>
+                    <Select
+                      value={String(defaultRoutingPolicy)}
+                      onValueChange={(v) => setDefaultRoutingPolicy(Number(v))}
+                    >
+                      <SelectTrigger className="min-w-[260px]">
+                        <SelectValue placeholder="未启用" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="0">未启用（使用全局 LLM）</SelectItem>
+                        {routingPolicies.map((p) => (
+                          <SelectItem key={p.id} value={String(p.id)}>
+                            {p.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <Button size="sm" onClick={() => void saveDefaultRoutingPolicy()}>
+                    <SaveIcon /> 保存
+                  </Button>
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  策略由 /api/llm/routing-policies 管理（当前页面仅提供默认策略选择）。
+                </p>
+              </CardContent>
+            </Card>
           </div>
         </TabsContent>
 

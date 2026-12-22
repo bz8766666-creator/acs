@@ -70,25 +70,7 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 		}
 	}
 	if t.RoutingPolicyID != nil {
-		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-		policy, tier, critical, reason, _, err := s.currentRoutingSelection(taskID, 0, agentKey, *t.RoutingPolicyID, t)
-		if err != nil {
-			return taskLLMResolution{}, err
-		}
-		if tier < 0 || tier >= len(policy.Tiers) {
-			return taskLLMResolution{Source: "routing_policy", Reason: "路由策略档位为空"}, nil
-		}
-		if len(policy.Tiers[tier].ProfileIDs) == 0 {
-			return taskLLMResolution{Source: "routing_policy", Reason: "路由档位没有可用 LLM 配置"}, nil
-		}
-		p, err := s.m.pg.ProfileByID(policy.Tiers[tier].ProfileIDs[0])
-		if err != nil {
-			return taskLLMResolution{}, fmt.Errorf("load routing tier profile: %w", err)
-		}
-		resolved := s.resolutionFromProfile(p, fmt.Sprintf("routing_policy:%d:%d", policy.ID, tier))
-		resolved.RoutingPolicyID, resolved.RoutingTier = int(policy.ID), tier
-		resolved.RoutingCritical, resolved.RoutingReason = critical, reason
-		return resolved, nil
+		return s.resolveTaskRouting(t, agentKey, *t.RoutingPolicyID)
 	}
 	state := t.llmStateSnapshot()
 	if len(state.ProfileIDs) > 0 {
@@ -100,6 +82,14 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 			return taskLLMResolution{}, fmt.Errorf("load task LLM profile: %w", err)
 		}
 		return s.resolutionFromProfile(p, "task_chain"), nil
+	}
+	if id := s.defaultRoutingPolicyID(); id > 0 {
+		resolved, err := s.resolveTaskRouting(t, agentKey, id)
+		if err != nil {
+			return taskLLMResolution{}, err
+		}
+		resolved.Source = "default_routing_policy"
+		return resolved, nil
 	}
 	p, err := s.m.pg.ActiveProfile()
 	if err != nil {
@@ -124,6 +114,28 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 		}, nil
 	}
 	return taskLLMResolution{Source: "global", Reason: "没有可用的 LLM 配置"}, nil
+}
+
+func (s *Server) resolveTaskRouting(t *Task, agentKey string, policyID int64) (taskLLMResolution, error) {
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	policy, tier, critical, reason, _, err := s.currentRoutingSelection(taskID, 0, agentKey, policyID, t)
+	if err != nil {
+		return taskLLMResolution{}, err
+	}
+	if tier < 0 || tier >= len(policy.Tiers) {
+		return taskLLMResolution{Source: "routing_policy", Reason: "路由策略档位为空"}, nil
+	}
+	if len(policy.Tiers[tier].ProfileIDs) == 0 {
+		return taskLLMResolution{Source: "routing_policy", Reason: "路由档位没有可用 LLM 配置"}, nil
+	}
+	p, err := s.m.pg.ProfileByID(policy.Tiers[tier].ProfileIDs[0])
+	if err != nil {
+		return taskLLMResolution{}, fmt.Errorf("load routing tier profile: %w", err)
+	}
+	resolved := s.resolutionFromProfile(p, fmt.Sprintf("routing_policy:%d:%d", policy.ID, tier))
+	resolved.RoutingPolicyID, resolved.RoutingTier = int(policy.ID), tier
+	resolved.RoutingCritical, resolved.RoutingReason = critical, reason
+	return resolved, nil
 }
 
 func (s *Server) taskLLMResolutionHandler(w http.ResponseWriter, r *http.Request) {

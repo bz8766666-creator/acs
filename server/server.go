@@ -1215,6 +1215,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/routing-policies", s.listLLMRoutingPolicies)
 	mux.HandleFunc("POST /api/llm/routing-policies", s.saveLLMRoutingPolicy)
 	mux.HandleFunc("DELETE /api/llm/routing-policies/{id}", s.deleteLLMRoutingPolicy)
+	mux.HandleFunc("GET /api/llm/routing-default", s.getDefaultRoutingPolicy)
+	mux.HandleFunc("PUT /api/llm/routing-default", s.putDefaultRoutingPolicy)
 
 	// 拦截规则管理
 	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)

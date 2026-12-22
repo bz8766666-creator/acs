@@ -146,7 +146,7 @@ func (r *taskLLMRuntime) currentWithIntent(intentID int64) (taskLLMSelection, er
 	// quota failover chain. It is only consulted after explicit agent binding and
 	// never for pinned workers, so operator-explicit configuration wins.
 	if pt.RoutingPolicyID != nil {
-		prov, cfg, ok, err := r.routingSelectionProvider(t, pt, intentID)
+		prov, cfg, ok, err := r.routingSelectionProvider(t, pt, intentID, *pt.RoutingPolicyID)
 		if err != nil {
 			return sel, err
 		}
@@ -164,6 +164,17 @@ func (r *taskLLMRuntime) currentWithIntent(intentID int64) (taskLLMSelection, er
 		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
 		if !ok {
 			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
+		}
+		sel.provider, sel.retry = prov, cfg.Retry
+		return sel, nil
+	}
+	if id := r.s.defaultRoutingPolicyID(); id > 0 {
+		prov, cfg, ok, err := r.routingSelectionProvider(t, pt, intentID, id)
+		if err != nil {
+			return sel, err
+		}
+		if !ok {
+			return sel, fmt.Errorf("default LLM routing policy #%d has no usable profile", id)
 		}
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
@@ -211,6 +222,19 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
 		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
 			return cfg, true
+		}
+	}
+	if len(pt.LLMProfileIDs) == 0 {
+		if id := r.s.defaultRoutingPolicyID(); id > 0 {
+			t, _ := r.s.m.Task(r.taskID)
+			policy, tier, _, _, _, err := r.s.currentRoutingSelection(taskNum, 0, r.agentKey, id, t)
+			if err != nil {
+				return agent.Config{}, false
+			}
+			if _, cfg, _, err := r.s.routingProvider(policy, tier); err == nil {
+				return cfg, true
+			}
+			return agent.Config{}, false
 		}
 	}
 	if _, cfg, ok := r.s.globalProvider(); ok {
