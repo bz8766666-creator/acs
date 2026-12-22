@@ -39,6 +39,9 @@ T3.1 runner 进程固定设置：
 ARTEX master/PG 密钥放进 runner；当前使用显式 runner 模型 env，后续可替换为短期 profile
 注入。
 
+可按扫描模式分别指定模型：`STRIX_LLM_QUICK`、`STRIX_LLM_STANDARD`、`STRIX_LLM_DEEP`。
+未设置时回退到 `STRIX_LLM`；API key/base 仍由 runner 共享。
+
 派生 Kali 镜像不包含主密钥；runner 只持有自己的 `STRIX_RUNNER_TOKEN` 与
 `STRIX_DOCKER_PROXY_TOKEN`，不接收 ARTEX 的 `ARTEX_DOCKER_PROXY_TOKEN`、PG DSN 或
 ARTEX LLM profile key。

@@ -122,6 +122,10 @@ func (s *Server) runScan(runID string, req scanRequest) {
 	if base := strings.TrimSpace(os.Getenv("STRIX_LLM_API_BASE")); base != "" {
 		cmd.Env = append(cmd.Env, "LLM_API_BASE="+base)
 	}
+	// Optional per-scan-mode model map. The global STRIX_LLM remains the
+	// fallback; deployments can map quick/standard/deep to different tier
+	// models without putting credentials into runner requests.
+	cmd.Env = append(cmd.Env, scanModeModelEnv(req.ScanMode)...)
 	logf, lerr := os.OpenFile(filepath.Join(dir, "strix.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if lerr == nil {
 		cmd.Stdout, cmd.Stderr = logf, logf
@@ -163,6 +167,17 @@ func (s *Server) runScan(runID string, req scanRequest) {
 		status, note = "failed", note+"; process error: "+err.Error()
 	}
 	_ = s.jobs.MarkFinished(runID, status, note)
+}
+
+func scanModeModelEnv(scanMode string) []string {
+	switch strings.ToUpper(strings.TrimSpace(scanMode)) {
+	case "QUICK", "STANDARD", "DEEP":
+		key := "STRIX_LLM_" + strings.ToUpper(strings.TrimSpace(scanMode))
+		if model := strings.TrimSpace(os.Getenv(key)); model != "" {
+			return []string{"STRIX_LLM=" + model}
+		}
+	}
+	return nil
 }
 
 func buildScanArgs(req scanRequest) []string {
