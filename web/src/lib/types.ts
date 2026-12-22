@@ -1186,10 +1186,20 @@ export interface NotificationDelivery {
 
 // ---- LLM config ----
 
+export interface LLMRoutingTier {
+  name: string;
+  profile_ids: number[];
+}
+
 export interface LLMRoutingPolicy {
   id: number;
   name: string;
-  description?: string;
+  description: string;
+  tiers: LLMRoutingTier[];
+  escalate_after: number;
+  downgrade_after: number;
+  critical_priority: number;
+  critical_failures: number;
 }
 
 export interface LLMProfile {
@@ -1388,6 +1398,14 @@ export interface SkillCall {
 }
 
 // MissingSkill 是被点名但不存在的 skill —— "想用但没有"的缺口。
+export interface SkillVersion {
+  id: string;
+  created_at: string;
+  reason?: string;
+  files: number;
+  bytes: number;
+}
+
 export interface MissingSkill {
   skill: string;
   calls: number;

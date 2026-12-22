@@ -24,6 +24,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
@@ -856,6 +857,9 @@ export default function LLMPage() {
   const [poolOpen, setPoolOpen] = React.useState(false);
   const [routingPolicies, setRoutingPolicies] = React.useState<LLMRoutingPolicy[]>([]);
   const [defaultRoutingPolicy, setDefaultRoutingPolicy] = React.useState(0);
+  const [routingEditId, setRoutingEditId] = React.useState(0);
+  const [routingDraft, setRoutingDraft] = React.useState("");
+  const [routingSaving, setRoutingSaving] = React.useState(false);
   // 抽屉的开关和内容分开存：关闭时 editing 保持不变，否则关闭动画期间标题会从
   // 「编辑 X」闪成「新建」。editing = null 表示新建。
   const [editOpen, setEditOpen] = React.useState(false);
@@ -921,6 +925,48 @@ export default function LLMPage() {
       await load();
     } catch (e) {
       toast.error(ui("screen.77dcc9d08e857c", { v0: (e as Error).message }));
+    }
+  }
+
+  function newRoutingPolicyDraft() {
+    setRoutingEditId(0);
+    setRoutingDraft(JSON.stringify({
+      name: "", description: "", tiers: [{ name: "tier-1", profile_ids: [] }],
+      escalate_after: 2, downgrade_after: 2, critical_priority: 9, critical_failures: 3,
+    }, null, 2));
+  }
+
+  function editRoutingPolicy(p: LLMRoutingPolicy) {
+    setRoutingEditId(p.id);
+    setRoutingDraft(JSON.stringify(p, null, 2));
+  }
+
+  async function saveRoutingPolicy() {
+    setRoutingSaving(true);
+    try {
+      const p = JSON.parse(routingDraft) as Omit<LLMRoutingPolicy, "id"> & { id?: number };
+      if (routingEditId > 0) p.id = routingEditId;
+      await api.saveLLMRoutingPolicy(p);
+      toast.success(ui("llm.routingPolicySaved"));
+      setRoutingDraft("");
+      setRoutingEditId(0);
+      await load();
+    } catch (e) {
+      const msg = (e as Error).message;
+      toast.error(msg.startsWith("Unexpected") || msg.includes("JSON") ? ui("llm.routingPolicyInvalidJSON", { v0: msg }) : ui("llm.routingPolicySaveFailed", { v0: msg }));
+    } finally {
+      setRoutingSaving(false);
+    }
+  }
+
+  async function removeRoutingPolicy(p: LLMRoutingPolicy) {
+    if (!window.confirm(ui("llm.routingPolicyConfirmDelete", { v0: p.name }))) return;
+    try {
+      await api.deleteLLMRoutingPolicy(p.id);
+      toast.success(ui("llm.routingPolicyDeleted"));
+      await load();
+    } catch (e) {
+      toast.error(ui("llm.routingPolicyDeleteFailed", { v0: (e as Error).message }));
     }
   }
 
@@ -1113,6 +1159,57 @@ export default function LLMPage() {
                   </Button>
                 </div>
                 <p className="text-muted-foreground text-xs">{ui("llm.routingApiHint")}</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="grid gap-3 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="font-medium text-sm">{ui("llm.routingPolicyTitle")}</div>
+                    <p className="text-muted-foreground text-xs leading-relaxed">{ui("llm.routingPolicyHint")}</p>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={newRoutingPolicyDraft}>
+                    <PlusIcon /> {ui("llm.routingPolicyNew")}
+                  </Button>
+                </div>
+                {routingPolicies.length === 0 && (
+                  <p className="text-muted-foreground text-xs">{ui("llm.routingPolicyEmpty")}</p>
+                )}
+                {routingPolicies.map((p) => (
+                  <div key={p.id} className="flex flex-wrap items-center gap-2 rounded-md border p-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-sm">{p.name}</div>
+                      <div className="truncate text-muted-foreground text-xs">
+                        {p.description || "—"} · {ui("llm.routingPolicyTiers", { v0: String(p.tiers?.length ?? 0) })}
+                      </div>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => editRoutingPolicy(p)}>
+                      {ui("llm.routingPolicyEdit")}
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => void removeRoutingPolicy(p)}>
+                      {ui("llm.routingPolicyDelete")}
+                    </Button>
+                  </div>
+                ))}
+                {routingDraft !== "" && (
+                  <div className="grid gap-2 rounded-md border p-3">
+                    <Label>{ui("llm.routingPolicyDraftLabel")}</Label>
+                    <Textarea
+                      className="min-h-[220px] font-mono text-xs"
+                      value={routingDraft}
+                      onChange={(e) => setRoutingDraft(e.target.value)}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button size="sm" disabled={routingSaving} onClick={() => void saveRoutingPolicy()}>
+                        <SaveIcon /> {ui("llm.routingSave")}
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setRoutingDraft("")}>
+                        {ui("llm.routingCancel")}
+                      </Button>
+                      <span className="text-muted-foreground text-xs">{ui("llm.routingPolicyDraftHint")}</span>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>

@@ -9,6 +9,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
+  HistoryIcon,
   PlusIcon,
   Trash2Icon,
   UploadIcon,
@@ -37,7 +38,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
-import type { Agent, MCPServer, MissingSkill, SkillCall, SkillItem } from "@/lib/types";
+import type { Agent, MCPServer, MissingSkill, SkillCall, SkillItem, SkillVersion } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function fmtTime(ts: string | undefined, ui: UITranslate) {
@@ -359,6 +360,13 @@ export default function SkillsPage() {
   const [usageLoading, setUsageLoading] = React.useState(false);
   const [missing, setMissing] = React.useState<MissingSkill[]>([]);
 
+  // 版本历史抽屉
+  const [versionsOpen, setVersionsOpen] = React.useState(false);
+  const [versionSkill, setVersionSkill] = React.useState("");
+  const [versions, setVersions] = React.useState<SkillVersion[]>([]);
+  const [versionsLoading, setVersionsLoading] = React.useState(false);
+  const [restoringVersion, setRestoringVersion] = React.useState("");
+
   // ── Data ──────────────────────────────────────────────────────────────────
   const load = React.useCallback(() => {
     api
@@ -620,6 +628,35 @@ export default function SkillsPage() {
       setVisibility((v) => ({ ...v, [skillName]: ids }));
     } catch (e) {
       toast.error(ui("screen.37cdfdb143a7a8") + (e as Error).message);
+    }
+  }
+
+  async function openVersions(name: string) {
+    setVersionSkill(name);
+    setVersionsOpen(true);
+    setVersionsLoading(true);
+    try {
+      setVersions(await api.skillVersions(name));
+    } catch (e) {
+      toast.error(ui("skill.versionLoadFailed", { v0: (e as Error).message }));
+    } finally {
+      setVersionsLoading(false);
+    }
+  }
+
+  async function restoreVersion(v: SkillVersion) {
+    if (!window.confirm(ui("skill.versionConfirm", { v0: fmtTime(v.created_at, ui) }))) return;
+    setRestoringVersion(v.id);
+    try {
+      await api.restoreSkillVersion(versionSkill, v.id);
+      toast.success(ui("skill.versionRestored", { v0: fmtTime(v.created_at, ui) }));
+      setVersionsOpen(false);
+      setSelected(null);
+      load();
+    } catch (e) {
+      toast.error(ui("skill.versionRestoreFailed", { v0: (e as Error).message }));
+    } finally {
+      setRestoringVersion("");
     }
   }
 
@@ -1005,6 +1042,15 @@ export default function SkillsPage() {
                     </Badge>
                   )}
                 </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-2"
+                  onClick={() => void openVersions(selectedSkill.name)}
+                >
+                  <HistoryIcon className="size-3.5" />
+                  {ui("skill.versionHistory")}
+                </Button>
               </div>
 
               {/* 左右分栏：配置（MCP/可见性）在左为主，调用统计在右为辅。
@@ -1329,6 +1375,45 @@ export default function SkillsPage() {
               {creatingSkill ? ui("screen.56b63def0e2948") : ui("screen.cde2cd071d25bb")}
             </Button>
           </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={versionsOpen} onOpenChange={setVersionsOpen}>
+        <SheetContent side="right" className="flex w-full flex-col gap-0 data-[side=right]:sm:max-w-lg">
+          <SheetHeader className="px-4 pt-4">
+            <SheetTitle>{ui("skill.versionHistoryTitle", { v0: versionSkill })}</SheetTitle>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-3">
+            {versionsLoading ? (
+              <p className="text-xs text-muted-foreground">{ui("skill.versionLoading")}</p>
+            ) : versions.length === 0 ? (
+              <p className="text-xs text-muted-foreground">{ui("skill.versionEmpty")}</p>
+            ) : (
+              <div className="space-y-2">
+                {versions.map((v) => (
+                  <div key={v.id} className="flex items-center gap-3 rounded-md border p-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm">{fmtTime(v.created_at, ui)}</div>
+                      <div className="truncate text-xs text-muted-foreground" title={v.reason || ""}>
+                        {v.reason || "—"}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {ui("skill.versionFiles", { v0: String(v.files), v1: String(v.bytes) })}
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={restoringVersion !== ""}
+                      onClick={() => void restoreVersion(v)}
+                    >
+                      {restoringVersion === v.id ? ui("skill.versionRestoring") : ui("skill.versionRestore")}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </SheetContent>
       </Sheet>
     </div>

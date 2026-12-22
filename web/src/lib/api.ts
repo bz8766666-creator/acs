@@ -77,6 +77,7 @@ import type {
   MCPServer,
   MCPTool,
   MissingSkill,
+  SkillVersion,
   ModelTokenStat,
   AnnualReport,
   NotificationChannel,
@@ -1602,6 +1603,9 @@ export const api = {
   // 轮询链的实际顺序 + 各配置的熔断状态。
   llmPool: () => get<LLMPoolStatus>("/llm/pool"),
   llmRoutingPolicies: () => get<{ policies: LLMRoutingPolicy[] }>("/llm/routing-policies").then((r) => arr(r.policies)),
+  saveLLMRoutingPolicy: (p: Omit<LLMRoutingPolicy, "id"> & { id?: number }) =>
+    post<{ id: number }>("/llm/routing-policies", p),
+  deleteLLMRoutingPolicy: (id: number) => del<{ deleted: number }>(`/llm/routing-policies/${id}`),
   defaultRoutingPolicy: () => get<{ policy_id: number }>("/llm/routing-default"),
   setDefaultRoutingPolicy: (policy_id: number) => put<{ ok: boolean; policy_id: number }>("/llm/routing-default", { policy_id }),
   // 清除熔断，让下一次调用立刻重试该配置；不传 id = 全部清除。
@@ -1836,6 +1840,10 @@ export const api = {
   deleteSkillPath: (skill: string, path: string) => del<{ deleted: string }>(`/skills/${skill}/files/${path}`),
   skillUsage: (name: string, limit = 50) =>
     get<{ calls: SkillCall[] }>(`/skills/${name}/usage?limit=${limit}`).then((r) => arr(r.calls)),
+  skillVersions: (name: string) =>
+    get<{ versions: SkillVersion[] }>(`/skills/${name}/versions`).then((r) => arr(r.versions)),
+  restoreSkillVersion: (name: string, id: string) =>
+    post<{ ok: boolean; restored: string }>(`/skills/${name}/versions/${id}/restore`),
   missingSkills: (limit = 20) =>
     get<{ missing: MissingSkill[] }>(`/skills/missing?limit=${limit}`).then((r) => arr(r.missing)),
 
