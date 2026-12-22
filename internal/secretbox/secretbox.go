@@ -31,7 +31,6 @@ var (
 // the file does not exist. The key file is deliberately separate from backups.
 func LoadOrCreateKey(path string) ([]byte, error) {
 	if data, err := os.ReadFile(path); err == nil {
-		data = []byte(strings.TrimSpace(string(data)))
 		if len(data) != 32 {
 			return nil, fmt.Errorf("secret key %s must be exactly 32 bytes", path)
 		}

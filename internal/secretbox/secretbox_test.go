@@ -110,3 +110,22 @@ func TestLoadOrCreateKey(t *testing.T) {
 		t.Fatal("key was not stable")
 	}
 }
+
+func TestLoadKeyPreservesBinaryWhitespace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys", "secrets.key")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := append([]byte{' '}, bytes.Repeat([]byte{'a'}, 30)...)
+	key = append(key, '\n')
+	if err := os.WriteFile(path, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadOrCreateKey(path)
+	if err != nil {
+		t.Fatalf("load key with binary whitespace bytes: %v", err)
+	}
+	if !bytes.Equal(got, key) {
+		t.Fatalf("key bytes changed on read: %q", got)
+	}
+}
