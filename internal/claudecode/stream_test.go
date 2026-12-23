@@ -45,6 +45,16 @@ func TestParseStreamErrorAndEmpty(t *testing.T) {
 	}
 }
 
+func TestParseStreamErrorsArrayDetail(t *testing.T) {
+	res, err := ParseStreamText(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: abc"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || res.ErrorText != "No conversation found with session ID: abc" {
+		t.Fatalf("error detail=%+v", res)
+	}
+}
+
 func TestSessionUUIDStable(t *testing.T) {
 	a := SessionUUID("task:7:worker:intent:3")
 	b := SessionUUID("task:7:worker:intent:3")

@@ -200,13 +200,13 @@ func (s *Server) runClaudeInvocation(ctx context.Context, inv claudeInvocation) 
 	if sessionKey == "" {
 		sessionKey = fmt.Sprintf("task:%d:%s", inv.TaskID, inv.AgentKey)
 	}
+	// The Claude runner gives every invocation a fresh HOME/workspace, so a CLI
+	// session from an earlier run is not resumable. Auto-resuming the stored
+	// Claude session made the first call succeed and every subsequent call fail
+	// with "No conversation found with session ID". Only honor an explicit
+	// caller-supplied resume and otherwise start a fresh isolated session.
 	resume := inv.Resume
 	sessionID := ""
-	if existing, err := s.m.pg.GetClaudeSession(sessionKey); err == nil && existing != nil && existing.ClaudeSessionID != "" {
-		if resume == "" {
-			resume = existing.ClaudeSessionID
-		}
-	}
 	if resume == "" {
 		sessionID = claudecode.SessionUUID(sessionKey)
 	}
@@ -328,7 +328,7 @@ done:
 		return claudecode.Result{}, runID, fmt.Errorf("解析 Claude 输出失败: %w", perr)
 	}
 	s.recordClaudeUsage(profile, inv.AgentKey, inv.TaskID, inv.IntentID, runID, status, res)
-	if res.SessionID != "" {
+	if res.SessionID != "" && status == "done" && !res.IsError {
 		_ = s.m.pg.SaveClaudeSession(db.ClaudeSession{
 			SessionKey: sessionKey, TaskID: inv.TaskID, AgentKey: inv.AgentKey,
 			ClaudeSessionID: res.SessionID, RunID: runID,

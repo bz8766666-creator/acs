@@ -44,6 +44,7 @@ type streamLine struct {
 	TotalCostUSD  float64         `json:"total_cost_usd"`
 	CostBasis     string          `json:"cost_basis"`
 	ErrorMessage  string          `json:"error"`
+	Errors        []string        `json:"errors"`
 	Message       json.RawMessage `json:"message"`
 	Usage         *usageLine      `json:"usage"`
 	Event         json.RawMessage `json:"event"`
@@ -136,6 +137,8 @@ func ParseStream(r io.Reader) (Result, error) {
 			}
 			if ev.ErrorMessage != "" {
 				res.ErrorText = ev.ErrorMessage
+			} else if len(ev.Errors) > 0 {
+				res.ErrorText = strings.Join(ev.Errors, "; ")
 			}
 			if ev.TotalCostUSD > 0 {
 				res.Usage.CostUSD = ev.TotalCostUSD
