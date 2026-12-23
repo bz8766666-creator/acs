@@ -120,6 +120,16 @@ func TestTargetHostsForBashIgnoreModuleAndCodeTokens(t *testing.T) {
 			cmd:  "curl evil.example/path",
 			want: []string{"evil.example"},
 		},
+		{
+			name: "method names with parens",
+			cmd:  `python3 -c 'import subprocess; print(subprocess.run(["getent","hosts"])); r=resp.read(); print(r.status)'`,
+			want: nil,
+		},
+		{
+			name: "encoded host inside URL query",
+			cmd:  `curl 'https://swapspace.co/api/web/qr?content=http%3A%2F%2Fswapspace.co'`,
+			want: []string{"swapspace.co"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

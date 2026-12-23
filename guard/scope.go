@@ -140,8 +140,9 @@ func extractHosts(text string) []string {
 		seen[host] = true
 		out = append(out, host)
 	}
-	for _, raw := range scopeURLRE.FindAllString(text, -1) {
-		if u, err := url.Parse(raw); err == nil {
+	urlSpans := scopeURLRE.FindAllStringIndex(text, -1)
+	for _, span := range urlSpans {
+		if u, err := url.Parse(text[span[0]:span[1]]); err == nil {
 			add(u.Hostname())
 		}
 	}
@@ -160,6 +161,23 @@ func extractHosts(text string) []string {
 			// bare-host arguments require a recognized public suffix and reject
 			// path/property continuations.
 			if loc[0] > 0 && (text[loc[0]-1] == '.' || text[loc[0]-1] == '/') {
+				continue
+			}
+			insideURL := false
+			for _, span := range urlSpans {
+				if loc[0] >= span[0] && loc[1] <= span[1] {
+					insideURL = true
+					break
+				}
+			}
+			if insideURL {
+				// Handled by url.Parse above; host tokens inside paths/queries are
+				// not destinations (e.g. encoded %2Fswapspace.co).
+				continue
+			}
+			if loc[1] < len(text) && (text[loc[1]] == '(' || text[loc[1]] == '[') {
+				// Code attributes like resp.read()/subprocess.run() can look like
+				// a host if the method name is also a public suffix (.read/.run).
 				continue
 			}
 			if suffix, icann := publicsuffix.PublicSuffix(host); suffix == "" || (!icann && !strings.Contains(suffix, ".") && !scopeReservedTLD[suffix]) {
