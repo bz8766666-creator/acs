@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/intercept"
+	"golang.org/x/net/publicsuffix"
 )
 
 // TargetScopeChecker decides whether a concrete host is inside a task's
@@ -21,6 +22,10 @@ var (
 	scopeNetworkCmdRE = regexp.MustCompile(`(?i)\b(curl|wget|http|https|nmap|masscan|dig|nslookup|host|ping|nc|ncat|telnet|ssh|scp|sftp|openssl|sqlmap|ffuf|gobuster|dirsearch|nikto|whatweb|httpx|katana|dnsx|subfinder|amass)\b`)
 	scopeHostTokenRE  = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b`)
 	scopeFileExt      = map[string]bool{"json": true, "txt": true, "yaml": true, "yml": true, "xml": true, "csv": true, "py": true, "js": true, "sh": true, "md": true, "html": true, "htm": true, "zip": true, "tar": true, "gz": true, "log": true, "conf": true, "ini": true, "env": true, "php": true, "asp": true, "aspx": true, "jsp": true}
+	// RFC 2606 / common private-use suffixes are valid host targets even though
+	// publicsuffix treats them as unknown (it would also label e.g. `json.tool`
+	// as an unknown single-label TLD, so this allow-list must stay narrow).
+	scopeReservedTLD = map[string]bool{"example": true, "invalid": true, "test": true, "localhost": true, "local": true, "internal": true, "lan": true, "home": true, "corp": true}
 )
 
 // targetHostsForTool extracts target hosts from the tools that can originate
@@ -146,8 +151,20 @@ func extractHosts(text string) []string {
 		}
 	}
 	if scopeNetworkCmdRE.MatchString(text) {
-		for _, raw := range scopeHostTokenRE.FindAllString(text, -1) {
-			host := strings.ToLower(raw)
+		for _, loc := range scopeHostTokenRE.FindAllStringIndex(text, -1) {
+			host := strings.ToLower(text[loc[0]:loc[1]])
+			// Dotted tokens occur constantly inside shell commands: Python modules
+			// (json.tool), JS/Python attributes (r.text, resp.body, httpx.get) and
+			// path fragments (/workspace/fetch_test.mjs). They are not network
+			// targets. URL hosts are already extracted above with url.Parse; for
+			// bare-host arguments require a recognized public suffix and reject
+			// path/property continuations.
+			if loc[0] > 0 && (text[loc[0]-1] == '.' || text[loc[0]-1] == '/') {
+				continue
+			}
+			if suffix, icann := publicsuffix.PublicSuffix(host); suffix == "" || (!icann && !strings.Contains(suffix, ".") && !scopeReservedTLD[suffix]) {
+				continue
+			}
 			if i := strings.LastIndexByte(host, '.'); i >= 0 && scopeFileExt[host[i+1:]] {
 				continue
 			}

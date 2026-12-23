@@ -3,6 +3,9 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/intercept"
@@ -83,5 +86,53 @@ func TestGuardTargetScopeGateMCPToolArgs(t *testing.T) {
 	noHost, _ := json.Marshal(map[string]any{"task_id": "7", "agent_key": "worker"})
 	if blocked, _, _ := g.Hooks().PreToolUse(ctx, "mcp__custom__status", noHost); blocked {
 		t.Fatal("hostless MCP metadata call was blocked")
+	}
+}
+
+func TestTargetHostsForBashIgnoreModuleAndCodeTokens(t *testing.T) {
+	cases := []struct {
+		name string
+		cmd  string
+		want []string
+	}{
+		{
+			name: "python json.tool after curl",
+			cmd:  `curl -s "https://api.changenow.io/v1/currencies" 2>&1 | python3 -m json.tool 2>/dev/null | head -80`,
+			want: []string{"api.changenow.io"},
+		},
+		{
+			name: "js property after URL",
+			cmd:  `node -e 'fetch("https://api.changenow.io/v1/health").then(r => r.text())'`,
+			want: []string{"api.changenow.io"},
+		},
+		{
+			name: "python response attrs",
+			cmd:  `python3 -c 'import urllib.request\nr=urllib.request.urlopen("https://api.changenow.io/v1/health")\nprint(r.status, r.text)'`,
+			want: []string{"api.changenow.io"},
+		},
+		{
+			name: "js file inside heredoc",
+			cmd:  "cat > /workspace/i1178/fetch_test.mjs <<'JS'\nfetch('https://api.changenow.io/v1/health').then(r => r.text())\nJS",
+			want: []string{"api.changenow.io"},
+		},
+		{
+			name: "bare host still checked",
+			cmd:  "curl evil.example/path",
+			want: []string{"evil.example"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.cmd})
+			got := targetHostsForTool("Bash", input)
+			sort.Strings(got)
+			sort.Strings(tc.want)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("hosts=%v want=%v", got, tc.want)
+			}
+		})
+	}
+	if strings.Contains(strings.Join(targetHostsForTool("Bash", []byte(`{"command":"curl https://example.com | python3 -m json.tool"}`)), ","), "json.tool") {
+		t.Fatal("json.tool leaked as a target")
 	}
 }
