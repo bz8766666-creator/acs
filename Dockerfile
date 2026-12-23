@@ -12,7 +12,7 @@
 #   CGO_ENABLED=0 GOARCH=amd64 go build -o dist/amd64/cairn-import ./cmd/cairn-import
 #   CGO_ENABLED=0 GOARCH=amd64 go build -o dist/amd64/cairn-retire ./cmd/cairn-retire
 #   docker build -t artex:local .
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG TARGETARCH
 # 主服务镜像只保留运行 ARTEX Go 控制面所需的最小基础依赖；
 # 渗透工具链与 Playwright/Chromium 已拆入独立沙箱镜像（Dockerfile.sandbox）。
