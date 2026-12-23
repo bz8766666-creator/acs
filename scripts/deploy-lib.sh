@@ -572,7 +572,7 @@ validate_sandbox_compose(){
            "Detected legacy single-container ${file} (missing docker-socket-proxy / artex-gateway / ARTEX_SANDBOX_MODE); continuing would leave ARTEX in local mode."
     warn_l "请先更新 ${file} 再重试（git 部署请先执行 git pull --ff-only；非 git 部署可执行）：" \
            "Update ${file} first and retry (run 'git pull --ff-only' for git clones, or for non-git deployments run):"
-    printf '  cp %s %s.bak && curl -fsSL https://raw.githubusercontent.com/RuoJi6/ARTEX/%s/docker-compose.yml -o %s\n' \
+    printf '  cp %s %s.bak && curl -fsSL https://raw.githubusercontent.com/bz8766666-creator/acs/%s/docker-compose.yml -o %s\n' \
       "$file" "$file" "$tag_hint" "$file" >&2
     die_l "已中止升级，避免误用旧版编排文件。" "Aborted to prevent running with an outdated compose file."
   fi
@@ -582,7 +582,7 @@ validate_sandbox_compose(){
            "Detected outdated ${file} using unauthenticated docker-socket-proxy; sync the latest ${file} before upgrading."
     warn_l "请先更新 ${file} 再重试（git 部署请先执行 git pull --ff-only；非 git 部署可执行）：" \
            "Update ${file} first and retry (run 'git pull --ff-only' for git clones, or for non-git deployments run):"
-    printf '  cp %s %s.bak && curl -fsSL https://raw.githubusercontent.com/RuoJi6/ARTEX/%s/docker-compose.yml -o %s\n' \
+    printf '  cp %s %s.bak && curl -fsSL https://raw.githubusercontent.com/bz8766666-creator/acs/%s/docker-compose.yml -o %s\n' \
       "$file" "$file" "$tag_hint" "$file" >&2
     die_l "已中止升级，避免沿用不安全的 Docker 代理配置。" "Aborted to avoid running with an unhardened Docker proxy configuration."
   fi

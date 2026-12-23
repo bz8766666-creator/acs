@@ -471,12 +471,12 @@ if ( cd "$LEGACY_COMPOSE" && ARTEX_LANG= TZ=Asia/Shanghai ./update.sh --upgrade 
   fail "legacy 2-service docker-compose.yml should be rejected (zh)"
 fi
 assert_contains "$TMP_DIR/legacy-zh.err" "旧版单容器编排" "zh error mentions legacy compose"
-assert_contains "$TMP_DIR/legacy-zh.err" "RuoJi6/ARTEX/v0.3.35/docker-compose.yml" "zh error includes exact sync URL"
+assert_contains "$TMP_DIR/legacy-zh.err" "bz8766666-creator/acs/v0.3.35/docker-compose.yml" "zh error includes exact sync URL"
 if ( cd "$LEGACY_COMPOSE" && ARTEX_LANG= TZ=UTC ./update.sh --upgrade --tag v0.3.35 --skip-git-pull --yes 2>"$TMP_DIR/legacy-en.err" ); then
   fail "legacy 2-service docker-compose.yml should be rejected (en)"
 fi
 assert_contains "$TMP_DIR/legacy-en.err" "Detected legacy single-container" "en error mentions legacy compose"
-assert_contains "$TMP_DIR/legacy-en.err" "RuoJi6/ARTEX/v0.3.35/docker-compose.yml" "en error includes exact sync URL"
+assert_contains "$TMP_DIR/legacy-en.err" "bz8766666-creator/acs/v0.3.35/docker-compose.yml" "en error includes exact sync URL"
 pass "legacy docker-compose.yml rejection + compose snapshot backup"
 
 # 4. Sandbox subnet auto-selection (no manual .env editing required)
