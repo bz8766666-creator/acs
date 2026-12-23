@@ -41,3 +41,16 @@ project through `mcp__CairnLegacy__cairn_project_create` and then call
 `mcp__CairnLegacy__cairn_up` with `{"dispatch": true}`. `cairn_engage` is not the
 recommended path unless `mode=off` (its default tries to call the old Strix CLI,
 which is not installed in this rollback).
+
+## Model routing (2026-12-23)
+
+The restored `worker-strong` initially inherited the old dispatch model mapping
+(`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`)
+set to `glm-5.3-abliterated`. That model is not in ARTEX's three LLM profiles and
+caused unexpected GLM spend. It has been switched to
+`deepseek-v4.1-flash-abliterated` (the HAIKU mapping was already that model).
+Keep this file's model mappings on the allowed Refuseless routes; the current
+ARTEX profiles are `qwen4-35b-abliterated`,
+`deepseek-v4.1-flash-abliterated-fast`, and `deepseek-v4.1-flash-abliterated`.
+The old-Cairn dispatcher only reads `dispatch.yaml` at startup, so apply model
+changes with a `systemctl restart cairn-dispatch.service`.
