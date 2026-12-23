@@ -9,7 +9,7 @@
 ARG TARGETARCH
 ARG STRIX_COMMIT=394a652971850271bb838fd6e3976199bc7415ef
 
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS strixcli
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017 AS strixcli
 ARG STRIX_COMMIT
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates git curl \
@@ -25,7 +25,7 @@ RUN cd /opt/strix && uv sync --frozen --no-dev \
     && uv pip install --python /opt/strix/.venv/bin/python \
          pyjwt==2.15.1 anyio==4.16.0 pillow==13.0.0
 
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017
 ARG TARGETARCH
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
