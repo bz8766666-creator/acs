@@ -35,9 +35,18 @@ func TestGuardTargetScopeGate(t *testing.T) {
 		t.Fatal("out-of-scope bare-host curl was allowed")
 	}
 
-	// No task context must fail closed for target tools.
+	// No task context outside a conversation must still fail closed.
 	if blocked, _, _ := g.Hooks().PreToolUse(context.Background(), "WebFetch", input); !blocked {
 		t.Fatal("unbound WebFetch was allowed")
+	}
+	// A conversation has no task_scope; its tool chain still runs in the
+	// conversation sandbox and must not be rejected merely for lacking a task.
+	convCtx := intercept.WithConvID(context.Background(), 1)
+	if blocked, _, _ := g.Hooks().PreToolUse(convCtx, "WebFetch", input); blocked {
+		t.Fatal("conversation WebFetch was blocked")
+	}
+	if blocked, _, _ := g.Hooks().PreToolUse(convCtx, "Bash", bashBad); blocked {
+		t.Fatal("conversation Bash was blocked")
 	}
 }
 

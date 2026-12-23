@@ -170,6 +170,15 @@ func (g *Guard) checkTargetScope(ctx context.Context, tool string, input []byte)
 	}
 	taskID := intercept.TaskIDFromContext(ctx)
 	if taskID <= 0 {
+		// Interactive conversation sandboxes carry a conversation id rather than
+		// a task id. They have no per-task allowlist, but they are still isolated
+		// by the conversation sandbox, recording proxy, gateway policy and the
+		// existing global blacklist/SSRF checks. Only task-bound runs can be
+		// checked against task_scope; blocking every conversation WebFetch/Bash
+		// here made ordinary chat unusable.
+		if intercept.ConvIDFromContext(ctx) > 0 {
+			return false, ""
+		}
 		return true, systemBlockMessage("当前调用未绑定任务，无法验证授权测试范围；请先创建任务并登记 task_scope")
 	}
 	for _, host := range hosts {

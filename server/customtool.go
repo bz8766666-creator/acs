@@ -542,14 +542,20 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 			return actool.Errorf("http url 无效"), nil
 		}
 		if taskID <= 0 {
-			return actool.Errorf("【ARTEX 平台管控·非目标防御】当前调用未绑定任务，无法验证授权测试范围；请先创建任务并登记 task_scope"), nil
-		}
-		allowed, reason := s.checkTargetScope(ctx, taskID, u.Hostname())
-		if !allowed {
-			if reason == "" {
-				reason = "目标不在当前任务的授权测试范围（task_scope）内"
+			// Interactive chats have a conversation id but no task_scope. Their
+			// egress is still attributed through the conversation sandbox and
+			// recording proxy; only task-bound calls use the per-task allowlist.
+			if intercept.ConvIDFromContext(ctx) <= 0 {
+				return actool.Errorf("【ARTEX 平台管控·非目标防御】当前调用未绑定任务，无法验证授权测试范围；请先创建任务并登记 task_scope"), nil
 			}
-			return actool.Errorf("【ARTEX 平台管控·非目标防御】此调用被平台拦截。原因：" + reason), nil
+		} else {
+			allowed, reason := s.checkTargetScope(ctx, taskID, u.Hostname())
+			if !allowed {
+				if reason == "" {
+					reason = "目标不在当前任务的授权测试范围（task_scope）内"
+				}
+				return actool.Errorf("【ARTEX 平台管控·非目标防御】此调用被平台拦截。原因：" + reason), nil
+			}
 		}
 	}
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
