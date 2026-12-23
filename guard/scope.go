@@ -60,6 +60,18 @@ func targetHostsForTool(tool string, input []byte) []string {
 			text = in.Text
 		}
 		shellTool = true
+	case "ExecuteExtraTool":
+		// norma's deferred-tool wrapper invokes the real tool from its Run
+		// method without passing it through this PreToolUse hook again. Unwrap
+		// here or Bash/WebFetch/MCP targets called via the wrapper escape scope.
+		var in struct {
+			ToolName string          `json:"tool_name"`
+			Params   json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(input, &in) == nil && in.ToolName != "" && in.ToolName != "ExecuteExtraTool" {
+			return targetHostsForTool(in.ToolName, in.Params)
+		}
+		return nil
 	default:
 		// External MCP tools (browser, HTTP-backed integrations, etc.) do not
 		// share the native tool argument schemas. Scan every string value in
@@ -68,7 +80,7 @@ func targetHostsForTool(tool string, input []byte) []string {
 		// remains allowed; a target-bearing tool cannot bypass task_scope just
 		// because it is reached through an MCP server.
 		if strings.HasPrefix(tool, "mcp__") {
-			return extractHostsFromJSON(input)
+			return extractHostsFromMCP(tool, input)
 		}
 		return nil
 	}
@@ -113,6 +125,103 @@ func extractHostsFromJSON(input []byte) []string {
 	}
 	walk(v)
 	return dedupeHosts(out)
+}
+
+// MCP input is structured JSON. For known browser / Strix / Cairn tools we
+// inspect only fields that carry a destination, instead of treating any URL or
+// host-shaped text in a note, selector, prompt field or filename as a target.
+var mcpTargetFields = map[string]map[string]bool{
+	"mcp__browser__browser_navigate":         {"url": true},
+	"mcp__browser__browser_tabs":             {"url": true},
+	"mcp__Strix__strix_scan":                 {"targets": true},
+	"mcp__CairnLegacy__cairn_engage":         {"target": true},
+	"mcp__CairnLegacy__cairn_project_create": {"origin": true},
+	"mcp__CairnLegacy__cairn_probe":          {"url": true},
+	"mcp__CairnLegacy__strix_scan":           {"target": true},
+}
+
+// Code-bearing browser inputs can navigate even though their field is not a
+// URL: scan them for explicit URLs / IP literals only.
+var mcpURLOnlyFields = map[string]map[string]bool{
+	"mcp__browser__browser_evaluate":        {"function": true},
+	"mcp__browser__browser_run_code_unsafe": {"code": true},
+}
+
+func isKnownMCPFamily(tool string) bool {
+	for _, prefix := range []string{"mcp__browser__", "mcp__Strix__", "mcp__Cairn__", "mcp__CairnLegacy__"} {
+		if strings.HasPrefix(tool, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hostsFromStructuredValue(v any, urlOnly bool) []string {
+	var out []string
+	var visit func(any)
+	visit = func(x any) {
+		switch n := x.(type) {
+		case string:
+			if urlOnly {
+				out = append(out, extractURLIPHosts(n)...)
+			} else {
+				out = append(out, extractArgHosts(n)...)
+			}
+		case []any:
+			for _, item := range n {
+				visit(item)
+			}
+		case map[string]any:
+			for _, item := range n {
+				visit(item)
+			}
+		}
+	}
+	visit(v)
+	return dedupeHosts(out)
+}
+
+func extractHostsFromMCPFields(v any, fields map[string]bool, urlOnly bool) []string {
+	var out []string
+	var walk func(any)
+	walk = func(x any) {
+		switch n := x.(type) {
+		case map[string]any:
+			for key, val := range n {
+				if fields[strings.ToLower(key)] {
+					out = append(out, hostsFromStructuredValue(val, urlOnly)...)
+					continue
+				}
+				walk(val)
+			}
+		case []any:
+			for _, item := range n {
+				walk(item)
+			}
+		}
+	}
+	walk(v)
+	return dedupeHosts(out)
+}
+
+// extractHostsFromMCP parses a known MCP tool's input according to its schema.
+// Unknown MCP servers keep the conservative all-string fallback because their
+// input shape is unknown.
+func extractHostsFromMCP(tool string, input []byte) []string {
+	var v any
+	if err := json.Unmarshal(input, &v); err != nil {
+		return extractHosts(string(input))
+	}
+	if fields, ok := mcpTargetFields[tool]; ok {
+		return extractHostsFromMCPFields(v, fields, false)
+	}
+	if fields, ok := mcpURLOnlyFields[tool]; ok {
+		return extractHostsFromMCPFields(v, fields, true)
+	}
+	if isKnownMCPFamily(tool) {
+		return nil
+	}
+	return extractHostsFromJSON(input)
 }
 
 func dedupeHosts(hosts []string) []string {
@@ -259,20 +368,33 @@ func isNetworkCommand(name string) bool {
 	return name != "" && scopeNetworkCmdRE.MatchString(name)
 }
 
+// isCodeInterpreterCommand covers common host interpreters whose -c/-e argument
+// may make a network request. Their argument text is checked for explicit URLs
+// and IPs only; plain code tokens remain excluded from bare-host detection.
+func isCodeInterpreterCommand(name string) bool {
+	switch name {
+	case "node", "nodejs", "deno", "bun", "python", "python2", "python3", "python3.12", "python3.11", "python3.10", "perl", "ruby", "php":
+		return true
+	}
+	if strings.HasPrefix(name, "python3.") {
+		return true
+	}
+	return false
+}
+
 // extractShellHosts limits bare-host scanning to arguments of real network
 // commands (including simple wrappers and `sh -c`). Dotted identifiers in
 // inline Python/JS source, modules and response attributes are not targets.
 func extractShellHosts(command string) []string {
-	out := extractURLIPHosts(command)
 	if strings.TrimSpace(command) == "" {
-		return out
+		return nil
 	}
 	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "guard-scope")
 	if err != nil {
-		// Preserve coverage for syntactically odd but still executed shell. The
-		// URL/IP pass above already ran; fall back to the previous heuristic.
+		// Preserve coverage for syntactically odd but still executed shell.
 		return extractHosts(command)
 	}
+	var out []string
 	var scanCall func(*syntax.CallExpr)
 	scanCall = func(call *syntax.CallExpr) {
 		if call == nil || len(call.Args) == 0 {
@@ -301,6 +423,18 @@ func extractShellHosts(command string) []string {
 						out = append(out, extractShellHosts(script)...)
 					}
 					i++
+				}
+			}
+			return
+		}
+		if isCodeInterpreterCommand(name) {
+			// Python/Node etc. can issue HTTP requests from inline code. Keep
+			// explicit URL/IP detection there, but never treat code attributes
+			// or variable names as bare hosts.
+			for _, w := range call.Args[1:] {
+				arg := shellWordLiteral(w)
+				if arg != "" {
+					out = append(out, extractURLIPHosts(arg)...)
 				}
 			}
 			return

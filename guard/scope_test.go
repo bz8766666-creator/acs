@@ -111,9 +111,9 @@ func TestTargetHostsForBashIgnoreModuleAndCodeTokens(t *testing.T) {
 			want: []string{"api.changenow.io"},
 		},
 		{
-			name: "js file inside heredoc",
+			name: "heredoc written to file is not a network call",
 			cmd:  "cat > /workspace/i1178/fetch_test.mjs <<'JS'\nfetch('https://api.changenow.io/v1/health').then(r => r.text())\nJS",
-			want: []string{"api.changenow.io"},
+			want: nil,
 		},
 		{
 			name: "bare host still checked",
@@ -150,6 +150,21 @@ func TestTargetHostsForBashIgnoreModuleAndCodeTokens(t *testing.T) {
 			cmd:  `echo "curl evil.example/path"`,
 			want: nil,
 		},
+		{
+			name: "echo URL is not a network call",
+			cmd:  `echo "https://docs.python.org/3/"`,
+			want: nil,
+		},
+		{
+			name: "comment URL is ignored",
+			cmd:  "# docs https://docs.python.org/3/\ncurl https://api.changenow.io/v1/currencies",
+			want: []string{"api.changenow.io"},
+		},
+		{
+			name: "echo IP numeric literal is ignored",
+			cmd:  `echo "version 1.2.3.4"`,
+			want: nil,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -164,5 +179,89 @@ func TestTargetHostsForBashIgnoreModuleAndCodeTokens(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(targetHostsForTool("Bash", []byte(`{"command":"curl https://example.com | python3 -m json.tool"}`)), ","), "json.tool") {
 		t.Fatal("json.tool leaked as a target")
+	}
+}
+
+func TestTargetHostsForMCPFieldSelection(t *testing.T) {
+	cases := []struct {
+		name string
+		tool string
+		in   string
+		want []string
+	}{
+		{
+			name: "browser navigate url only, not note",
+			tool: "mcp__browser__browser_navigate",
+			in:   `{"url":"https://swapspace.co/a","note":"see https://docs.example.com/x"}`,
+			want: []string{"swapspace.co"},
+		},
+		{
+			name: "browser evaluate function URL, not selector",
+			tool: "mcp__browser__browser_evaluate",
+			in:   `{"function":"async () => (await fetch('https://api.example.com/')).text()","target":"div.example.com","filename":"report.app"}`,
+			want: []string{"api.example.com"},
+		},
+		{
+			name: "browser unsafe code URL",
+			tool: "mcp__browser__browser_run_code_unsafe",
+			in:   `{"code":"await page.goto('https://api.example.com/x')"}`,
+			want: []string{"api.example.com"},
+		},
+		{
+			name: "browser fill value URL is not a destination",
+			tool: "mcp__browser__browser_fill_form",
+			in:   `{"fields":[{"name":"url","value":"https://not-a-target.example.com/"}]}`,
+			want: nil,
+		},
+		{
+			name: "strix scan targets",
+			tool: "mcp__Strix__strix_scan",
+			in:   `{"targets":["https://one.example.com/a","two.example.com"],"scan_mode":"quick"}`,
+			want: []string{"one.example.com", "two.example.com"},
+		},
+		{
+			name: "cairn probe url, not body noise",
+			tool: "mcp__CairnLegacy__cairn_probe",
+			in:   `{"url":"https://api.example.com/x","body":"{\"callback\":\"https://noise.example.com\"}"}`,
+			want: []string{"api.example.com"},
+		},
+		{
+			name: "cairn project origin",
+			tool: "mcp__CairnLegacy__cairn_project_create",
+			in:   `{"origin":"https://api.example.com","goal":"test","hints":"ignore https://noise.example.com"}`,
+			want: []string{"api.example.com"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := targetHostsForTool(tc.tool, []byte(tc.in))
+			sort.Strings(got)
+			sort.Strings(tc.want)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("hosts=%v want=%v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTargetHostsForExecuteExtraToolUnwrap(t *testing.T) {
+	cases := []struct {
+		name, in string
+		want     []string
+	}{
+		{"bash", `{"tool_name":"Bash","params":{"command":"curl evil.example/path"}}`, []string{"evil.example"}},
+		{"webfetch", `{"tool_name":"WebFetch","params":{"url":"https://evil.example/"}}`, []string{"evil.example"}},
+		{"mcp", `{"tool_name":"mcp__browser__browser_navigate","params":{"url":"https://evil.example/"}}`, []string{"evil.example"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := targetHostsForTool("ExecuteExtraTool", []byte(tc.in))
+			if len(got) != 1 || got[0] != tc.want[0] {
+				t.Fatalf("hosts=%v want=%v", got, tc.want)
+			}
+		})
+	}
+	if got := targetHostsForTool("ExecuteExtraTool", []byte(`{"tool_name":"ExecuteExtraTool","params":{}}`)); len(got) != 0 {
+		t.Fatalf("nested unwrap must not return hosts: %v", got)
 	}
 }
