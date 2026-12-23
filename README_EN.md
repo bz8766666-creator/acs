@@ -536,6 +536,8 @@ Once saved, the navbar egress IP display, proxy testing, proxy pool health check
 
 ## System Architecture
 
+> Current code/agent/skill architecture and capability assessment: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ARTEX is an **LLM multi-agent autonomous penetration testing system**: a Go backend (with embedded Next.js frontend) + PostgreSQL, powered by the [`norma`](https://github.com/Autumn-27/norma) agent SDK (`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`). Its core is a **Dual-Graph Architecture** paired with two autonomy mechanisms: **cross-worker process-level trace exchange** and a **shared multi-turn planner todolist** for stable multi-step exploit chains.
 
 ### Overall Layers
