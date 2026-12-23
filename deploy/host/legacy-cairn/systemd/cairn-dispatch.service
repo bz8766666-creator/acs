@@ -1,0 +1,20 @@
+[Unit]
+Description=Legacy Cairn autonomous dispatcher (after rollback decision 2026-12-23)
+After=network-online.target cairn.service
+Requires=cairn.service
+
+[Service]
+Type=simple
+WorkingDirectory=/data/cairn+strix
+Environment=CAIRN_ROOT=/data/cairn+strix
+Environment=CAIRN_PRIVATE_DIR=/root/.config/cairn+strix
+Environment=PATH=/opt/cairn-node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TZ=Asia/Shanghai
+ExecStart=/data/cairn+strix/.venv/bin/cairn dispatch --config /root/.config/cairn+strix/dispatch.yaml
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,191 @@
+name: artex-runners
+
+services:
+  docker-socket-proxy-strix:
+    image: ${STRIX_RUNNER_IMAGE:-artex/strix-runner:local}
+    entrypoint: ["/usr/local/bin/strix-runner", "proxy"]
+    group_add:
+      - "${DOCKER_GID:-114}"
+    environment:
+      TZ: Asia/Shanghai
+      STRIX_DOCKER_PROXY_LISTEN: ":2375"
+      STRIX_DOCKER_PROXY_SOCKET: "/var/run/docker.sock"
+      STRIX_DOCKER_PROXY_TOKEN: ${STRIX_DOCKER_PROXY_TOKEN:?STRIX_DOCKER_PROXY_TOKEN required}
+      STRIX_HOST_JOB_ROOT: ${ARTEX_HOST_DATA_DIR:?ARTEX_HOST_DATA_DIR required}/strix/jobs
+      STRIX_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-artex-sandbox}
+      STRIX_KALI_IMAGE: ${STRIX_KALI_IMAGE:?STRIX_KALI_IMAGE required}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      strix-internal:
+        aliases:
+          - docker-socket-proxy-strix
+        ipv4_address: 172.31.250.2
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 -H \"X-Strix-Docker-Token: $${STRIX_DOCKER_PROXY_TOKEN}\" http://127.0.0.1:2375/_ping >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
+  strix-runner:
+    image: ${STRIX_RUNNER_IMAGE:-artex/strix-runner:local}
+    depends_on:
+      docker-socket-proxy-strix:
+        condition: service_healthy
+    user: "10001:10001"
+    environment:
+      TZ: Asia/Shanghai
+      STRIX_RUNNER_ADDR: ":8790"
+      STRIX_RUNNER_TOKEN: ${STRIX_RUNNER_TOKEN:?STRIX_RUNNER_TOKEN required}
+      STRIX_RUNNER_VERSION_FILE: "/etc/strix/versions.json"
+      STRIX_JOB_ROOT: "/data/jobs"
+      STRIX_HOST_JOB_ROOT: ${ARTEX_HOST_DATA_DIR:?ARTEX_HOST_DATA_DIR required}/strix/jobs
+      STRIX_JOB_TTL: "24h"
+      STRIX_DOCKER_HOST: "http://docker-socket-proxy-strix:2375"
+      STRIX_DOCKER_PROXY_TOKEN: ${STRIX_DOCKER_PROXY_TOKEN:?STRIX_DOCKER_PROXY_TOKEN required}
+      STRIX_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-artex-sandbox}
+      STRIX_DOCKER_SANDBOX_NETWORK: ${STRIX_SANDBOX_NETWORK:-artex-sandbox}
+      STRIX_KALI_IMAGE: ${STRIX_KALI_IMAGE:?STRIX_KALI_IMAGE required}
+      STRIX_CLI: /opt/strix/.venv/bin/strix
+      HOME: /tmp
+      STRIX_LLM: ${STRIX_LLM:-anthropic/qwen4-35b-abliterated}
+      STRIX_LLM_QUICK: ${STRIX_LLM_QUICK:-anthropic/qwen4-35b-abliterated}
+      STRIX_LLM_STANDARD: ${STRIX_LLM_STANDARD:-anthropic/deepseek-v4.1-flash-abliterated-fast}
+      STRIX_LLM_DEEP: ${STRIX_LLM_DEEP:-anthropic/deepseek-v4.1-flash-abliterated}
+      STRIX_LLM_API_KEY: ${STRIX_LLM_API_KEY:-}
+      STRIX_LLM_API_BASE: ${STRIX_LLM_API_BASE:-https://api.refuseless.com}
+      STRIX_TELEMETRY: "0"
+      STRIX_NO_UPDATE_CHECK: "1"
+      STRIX_DISABLE_PROXY: "1"
+      STRIX_ALLOW_HOST_GATEWAY: "0"
+      STRIX_SANDBOX_MEM_LIMIT: ${STRIX_SANDBOX_MEM_LIMIT:-2048m}
+      STRIX_SANDBOX_CPUS: ${STRIX_SANDBOX_CPUS:-2}
+      STRIX_SANDBOX_PIDS_LIMIT: ${STRIX_SANDBOX_PIDS_LIMIT:-256}
+      STRIX_SANDBOX_SHM_SIZE: ${STRIX_SANDBOX_SHM_SIZE:-512m}
+      STRIX_SANDBOX_LOG_MAX_SIZE: ${STRIX_SANDBOX_LOG_MAX_SIZE:-50m}
+      STRIX_SANDBOX_LOG_MAX_FILE: ${STRIX_SANDBOX_LOG_MAX_FILE:-3}
+    volumes:
+      - ./data/strix/jobs:/data/jobs
+      - ./strix-versions.json:/etc/strix/versions.json:ro
+    networks:
+      strix-internal:
+        aliases:
+          - strix-runner
+        ipv4_address: 172.31.250.3
+      strix-egress: {}
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8790/healthz >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    mem_limit: 1536m
+    pids_limit: 256
+    restart: unless-stopped
+
+  claude-runner:
+    image: ${CLAUDE_RUNNER_IMAGE:-artex/claude-runner:local}
+    user: "10002:10002"
+    environment:
+      TZ: Asia/Shanghai
+      CLAUDE_RUNNER_ADDR: ":8791"
+      CLAUDE_RUNNER_TOKEN: ${CLAUDE_RUNNER_TOKEN:?CLAUDE_RUNNER_TOKEN required}
+      CLAUDE_RUNNER_VERSION_FILE: "/etc/claude/versions.json"
+      CLAUDE_JOB_ROOT: "/data/jobs"
+      CLAUDE_CLI: "/usr/local/bin/claude"
+      HOME: /tmp
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      DISABLE_AUTOUPDATER: "1"
+    volumes:
+      - ./data/claude/jobs:/data/jobs
+    networks:
+      claude-internal:
+        aliases:
+          - claude-runner
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8791:8791"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8791/healthz >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    mem_limit: 1g
+    pids_limit: 512
+    restart: unless-stopped
+
+  cairn-sidecar:
+    image: ${CAIRN_SIDECAR_IMAGE:-artex/cairn-sidecar:local}
+    user: "10003:10003"
+    environment:
+      TZ: Asia/Shanghai
+      CAIRN_SIDECAR_ADDR: ":8792"
+      CAIRN_SIDECAR_TOKEN: ${CAIRN_SIDECAR_TOKEN:?CAIRN_SIDECAR_TOKEN required}
+      CAIRN_SNAPSHOT_PATH: "/data/cairn/cairn.db"
+      HOME: /tmp
+    volumes:
+      - ./data/cairn:/data/cairn:ro
+    networks:
+      cairn-internal:
+        aliases:
+          - cairn-sidecar
+        ipv4_address: 172.31.251.2
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8792/healthz >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
+networks:
+  strix-internal:
+    name: artex-strix-internal
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+  claude-internal:
+    name: artex-claude-internal
+    driver: bridge
+  strix-egress:
+    name: artex-strix-egress
+    driver: bridge
+  cairn-internal:
+    name: artex-cairn-internal
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.251.0/24

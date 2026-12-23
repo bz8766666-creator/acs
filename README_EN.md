@@ -106,6 +106,8 @@ The release workflow directly calls `demo.yml` because releases created with `GI
 ## Installation
 
 > Requires **PostgreSQL**; autonomous exploration requires an **LLM** (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, configurable via environment variables or the UI).
+>
+> For a host-installed control plane plus Docker runner deployment, see the [server installation runbook](docs/SERVER-INSTALL.md).
 
 ### Option 1: One-Click Install Script (Recommended)
 

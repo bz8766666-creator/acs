@@ -1,0 +1,20 @@
+[Unit]
+Description=Legacy Cairn API server (restricted to localhost)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data/cairn+strix
+Environment=CAIRN_ROOT=/data/cairn+strix
+Environment=CAIRN_PRIVATE_DIR=/root/.config/cairn+strix
+Environment=PATH=/opt/cairn-node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TZ=Asia/Shanghai
+ExecStart=/data/cairn+strix/.venv/bin/cairn serve --db-path /data/cairn+strix/data/cairn.db
+Restart=always
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

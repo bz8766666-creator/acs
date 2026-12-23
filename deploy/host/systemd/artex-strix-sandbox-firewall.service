@@ -1,0 +1,10 @@
+[Unit]
+Description=ARTEX Strix sandbox host isolation firewall
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=oneshot
+Environment=ARTEX_STRIX_SANDBOX_NETWORK=strix-sandbox
+ExecStart=/usr/local/bin/artex-strix-sandbox-firewall.sh
+RemainAfterExit=yes

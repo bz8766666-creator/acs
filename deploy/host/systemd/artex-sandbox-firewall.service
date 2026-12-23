@@ -1,0 +1,15 @@
+[Unit]
+Description=ARTEX sandbox host firewall
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+Before=artex.service
+
+[Service]
+Type=oneshot
+Environment=ARTEX_SANDBOX_NETWORK=artex-sandbox
+Environment=ARTEX_SANDBOX_TRANSPARENT=false
+ExecStart=/usr/local/bin/artex-sandbox-firewall.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

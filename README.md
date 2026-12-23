@@ -109,6 +109,8 @@ Demo 只运行 `web/` 前端，构建时启用 `NEXT_PUBLIC_MOCK=1`，不需要 
 ## 安装
 
 > 依赖数据库 **PostgreSQL**；探索需配置 **LLM**（`ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY`，也可在 UI 里配）。
+>
+> 主机安装控制面 + Docker runner 的完整服务器装机/运行/防火墙流程见 [服务器装机手册](docs/SERVER-INSTALL.md)。
 
 ### 方式一：一键安装脚本（推荐）
 

@@ -1,0 +1,19 @@
+[Unit]
+Description=ARTEX control plane
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=artex
+Group=artex
+WorkingDirectory=/opt/artex
+EnvironmentFile=/etc/artex/artex.env
+ExecStart=/opt/artex/start.sh -addr :8787 -proxy 127.0.0.1:8788
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

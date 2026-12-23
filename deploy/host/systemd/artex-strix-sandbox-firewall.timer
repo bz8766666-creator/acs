@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh ARTEX Strix sandbox host isolation
+[Timer]
+OnBootSec=25s
+OnUnitActiveSec=10min
+Persistent=true
+[Install]
+WantedBy=timers.target

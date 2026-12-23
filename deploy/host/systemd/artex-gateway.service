@@ -1,0 +1,16 @@
+[Unit]
+Description=ARTEX transparent sandbox egress gateway
+After=network-online.target docker.service artex.service
+Wants=network-online.target
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/artex-gateway
+EnvironmentFile=/etc/artex/gateway.env
+ExecStart=/opt/artex-gateway/artex-gateway
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+LimitNOFILE=65536
+[Install]
+WantedBy=multi-user.target

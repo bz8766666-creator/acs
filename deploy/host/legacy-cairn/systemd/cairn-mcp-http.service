@@ -1,0 +1,19 @@
+[Unit]
+Description=Legacy Cairn MCP over local SSE bridge
+After=network-online.target cairn.service
+Wants=cairn.service
+
+[Service]
+Type=simple
+WorkingDirectory=/data/cairn+strix
+Environment=CAIRN_ROOT=/data/cairn+strix
+Environment=CAIRN_PRIVATE_DIR=/root/.config/cairn+strix
+Environment=PATH=/opt/cairn-node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CAIRN_MCP_HTTP_ADDR=127.0.0.1:18899
+Environment=TZ=Asia/Shanghai
+ExecStart=/usr/local/bin/cairn-go mcp-server
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

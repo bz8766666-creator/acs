@@ -1,0 +1,14 @@
+diff --git a/internal/mcp/server.go b/internal/mcp/server.go
+index 2c1e23e..ac4edb9 100644
+--- a/internal/mcp/server.go
++++ b/internal/mcp/server.go
+@@ -605,5 +605,9 @@ func Serve() error {
+ 
+ 	_ = sort.Strings
+ 	_ = fmt.Sprint
++	if addr := strings.TrimSpace(os.Getenv("CAIRN_MCP_HTTP_ADDR")); addr != "" {
++		fmt.Fprintf(os.Stderr, "[cairn-mcp] legacy SSE MCP listening on %s\n", addr)
++		return server.NewSSEServer(s).Start(addr)
++	}
+ 	return server.ServeStdio(s)
+ }
