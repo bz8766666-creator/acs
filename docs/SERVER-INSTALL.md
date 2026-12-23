@@ -1,8 +1,9 @@
 # ARTEX 服务器装机与运行手册（Ubuntu 24.04，主机服务 + Docker runners）
 
 > 适用范围：本手册对应 2026-12-23 的线上部署形态。线上当时为
-> `0.3.49-dev.1dca91b`（包含 Claude runner 自动 resume 热修），上一个公开 Release 为
-> `v0.3.48`。不同 release 的精确版本号请以 `git rev-parse HEAD` / `/api/version` 为准。
+> `0.3.49-dev.e53637b`（包含 Claude runner 自动 resume 热修、对话工具免 task_scope
+> 拦截热修），上一个公开 Release 为 `v0.3.48`。不同 release 的精确版本号请以
+> `git rev-parse HEAD` / `/api/version` 为准。
 >
 > 这是**主机二进制 + Docker runner** 的部署，不是仓库根目录默认的 `docker-compose.yml`
 > 全容器部署。默认 Compose 部署见根目录 README；本手册记录当前线上实际拓扑、所有依赖、
@@ -332,5 +333,9 @@ PY
   `mcp__Cairn__cairn_list`（只读快照）与 `mcp__CairnLegacy__cairn_*`（旧自主栈）；按名字区分。
 - 不要把 `artex` 容器化与主机 service 混跑；本机 PostgreSQL 是本地服务，不是 Docker postgres。
 - `docker network` 固定 IP 或 subnet 与 `/etc/artex/artex.env` 的 URL 必须一致；改前先读本手册第 0 节。
+- 交互式 **对话/会话**（有 conversation id、没有 task）没有 task_scope 允许名单；其 Bash/WebFetch
+  不再被 PreToolUse 的“当前调用未绑定任务”任务范围 hook 拦截。它仍运行在 conversation sandbox，
+  WebFetch 仍走 recording proxy，gateway 的 SSRF/blacklist 规则仍生效；task-bound run 的严格
+  task_scope 不变。此修复从 backend `e53637b` 起生效。不要把“对话”误当任务去要求 task_scope。
 - 若服务起不来：先看 `journalctl -u artex -n 200`、`docker ps -a`、`docker logs <runner>`，
   再查 `/opt/artex/data` 权限、`secrets.key` 32 字节/0600、env 中 token 是否两侧一致。
