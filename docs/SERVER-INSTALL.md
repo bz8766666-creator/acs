@@ -300,6 +300,12 @@ PY
   `cairn-mcp-http.service`。启动后 `127.0.0.1:8000`（API）、`127.0.0.1:18899/sse`（MCP SSE）。
 - 旧 `cairn-go` 源码加了 `CAIRN_MCP_HTTP_ADDR` 的 SSE 分支，patch 在
   `deploy/host/legacy-cairn/0001-cairn-mcp-sse-http.patch`；编译后的 `cairn-go` 放 `/usr/local/bin/`。
+- 旧 Cairn 模型路由已于 2026-12-23 17:51 对齐 ARTEX 的三条 LLM profile：
+  `config/refuseless.yaml` routing = `tiny(Qwen)→fast(DeepSeek-fast)→cheap(DeepSeek)`
+  （bootstrap/reason/explore/controller）；`cairn-go init --print` 重新生成
+  `worker-tiny`/`worker-fast`/`worker-cheap` 三档。旧 Strix 配置也改为
+  `default_tier=tiny, standard_tier=fast, deep_tier=cheap`。不要再使用 GLM/Kimi。
+  `proj_200` 因每日预算超限保持 stopped，恢复前先确认预算。
 - ARTEX MCP 记录 **`CairnLegacy`**（SSE `http://127.0.0.1:18899/sse`）与 `Cairn`（只读快照
   sidecar，id 5）是两回事；`CairnLegacy` 的 18 个工具只授权给 Auto。
 - **风险**：这条链路是旧 Python dispatcher 以 root 调本机 Claude CLI worker，不经过 ARTEX

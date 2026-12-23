@@ -42,15 +42,31 @@ project through `mcp__CairnLegacy__cairn_project_create` and then call
 recommended path unless `mode=off` (its default tries to call the old Strix CLI,
 which is not installed in this rollback).
 
-## Model routing (2026-12-23)
+## Model routing (aligned with ARTEX, 2026-12-23 17:51)
 
-The restored `worker-strong` initially inherited the old dispatch model mapping
-(`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`)
-set to `glm-5.3-abliterated`. That model is not in ARTEX's three LLM profiles and
-caused unexpected GLM spend. It has been switched to
-`deepseek-v4.1-flash-abliterated` (the HAIKU mapping was already that model).
-Keep this file's model mappings on the allowed Refuseless routes; the current
-ARTEX profiles are `qwen4-35b-abliterated`,
-`deepseek-v4.1-flash-abliterated-fast`, and `deepseek-v4.1-flash-abliterated`.
-The old-Cairn dispatcher only reads `dispatch.yaml` at startup, so apply model
-changes with a `systemctl restart cairn-dispatch.service`.
+ARTEX's effective route at this time is the LLM pool chain: active
+`qwen4-35b-abliterated` → `deepseek-v4.1-flash-abliterated-fast` →
+`deepseek-v4.1-flash-abliterated` (`llm_pool_enabled=true`, no routing policy).
+
+The old Cairn `config/refuseless.yaml` now lists only those three profiles, and
+its `routing` for `bootstrap` / `reason` / `explore` / `controller` is
+`[tiny, fast, cheap]`. `cairn-go init --print` regenerated
+`/root/.config/cairn+strix/dispatch.yaml` as three tiers:
+`worker-tiny` (priority 0, Qwen), `worker-fast` (1, DeepSeek fast),
+`worker-cheap` (2, DeepSeek). Old Cairn escalates tiers after a failed attempt;
+ARTEX's pool switches on provider failure/cooldown. The model order is the same,
+the failover trigger is not identical.
+
+The old Cairn `strix` tiers are also aligned: `default_tier=tiny` (quick, Qwen),
+`standard_tier=fast` (DeepSeek fast), `deep_tier=cheap` (DeepSeek). This mirrors
+ARTEX's `/opt/artex-runners/.env` `STRIX_LLM_QUICK/STANDARD/DEEP` values.
+
+`/root/.claude/settings.json` now maps opus/default to Qwen, sonnet to DeepSeek
+fast and haiku to DeepSeek. Claude CLI itself has no automatic cross-model
+failover; old-Cairn workers get the three-tier ladder from dispatch.yaml.
+
+GLM/Kimi mappings were removed from the active old-Cairn config after the
+unexpected $34.35 legacy GLM spend discovered on 2026-12-23. `proj_200` was
+paused at 17:44 because the daily budget was exceeded and remains stopped.
+The dispatcher only reads `dispatch.yaml` at startup; only restart it after
+`cairn-go init --print` while no project is active.
