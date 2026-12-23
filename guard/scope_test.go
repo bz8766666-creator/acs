@@ -130,6 +130,26 @@ func TestTargetHostsForBashIgnoreModuleAndCodeTokens(t *testing.T) {
 			cmd:  `curl 'https://swapspace.co/api/web/qr?content=http%3A%2F%2Fswapspace.co'`,
 			want: []string{"swapspace.co"},
 		},
+		{
+			name: "bash -c nested network command",
+			cmd:  `bash -c 'curl evil.example/path'`,
+			want: []string{"evil.example"},
+		},
+		{
+			name: "timeout wrapper network command",
+			cmd:  `timeout 5 curl evil.example/path`,
+			want: []string{"evil.example"},
+		},
+		{
+			name: "sudo wrapper network command",
+			cmd:  `sudo -n curl evil.example/path`,
+			want: []string{"evil.example"},
+		},
+		{
+			name: "echo mentioning curl is not a network call",
+			cmd:  `echo "curl evil.example/path"`,
+			want: nil,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

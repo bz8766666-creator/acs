@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/Autumn-27/artex/intercept"
 	"golang.org/x/net/publicsuffix"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // TargetScopeChecker decides whether a concrete host is inside a task's
@@ -33,6 +35,7 @@ var (
 // alone; network enforcement for arbitrary tools is done by the traffic proxy.
 func targetHostsForTool(tool string, input []byte) []string {
 	var text string
+	shellTool := false
 	switch tool {
 	case "WebFetch":
 		var in struct {
@@ -48,6 +51,7 @@ func targetHostsForTool(tool string, input []byte) []string {
 		if json.Unmarshal(input, &in) == nil {
 			text = in.Command
 		}
+		shellTool = true
 	case "shell_send":
 		var in struct {
 			Text string `json:"text"`
@@ -55,6 +59,7 @@ func targetHostsForTool(tool string, input []byte) []string {
 		if json.Unmarshal(input, &in) == nil {
 			text = in.Text
 		}
+		shellTool = true
 	default:
 		// External MCP tools (browser, HTTP-backed integrations, etc.) do not
 		// share the native tool argument schemas. Scan every string value in
@@ -66,6 +71,9 @@ func targetHostsForTool(tool string, input []byte) []string {
 			return extractHostsFromJSON(input)
 		}
 		return nil
+	}
+	if shellTool {
+		return extractShellHosts(text)
 	}
 	return extractHosts(text)
 }
@@ -124,24 +132,117 @@ func extractHosts(text string) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	seen := map[string]bool{}
+	out := extractURLIPHosts(text)
+	if scopeNetworkCmdRE.MatchString(text) {
+		out = append(out, extractBareHostTokens(text)...)
+	}
+	return dedupeHosts(out)
+}
+
+// extractArgHosts is used for arguments of a known network command. The
+// command name is not present in the argument text, so the network-word gate
+// in extractHosts cannot apply here.
+func extractArgHosts(text string) []string {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	out := extractURLIPHosts(text)
+	out = append(out, extractBareHostTokens(text)...)
+	return dedupeHosts(out)
+}
+
+// extractBareHostTokens extracts host-shaped tokens from shell text while
+// rejecting Python/JS modules and response attributes (json.tool, resp.read,
+// r.text), URL substrings, path pieces and known file extensions. Callers
+// decide when bare-host scanning is appropriate.
+func extractBareHostTokens(text string) []string {
+	urlSpans := scopeURLRE.FindAllStringIndex(text, -1)
 	var out []string
+	for _, loc := range scopeHostTokenRE.FindAllStringIndex(text, -1) {
+		host := strings.ToLower(text[loc[0]:loc[1]])
+		if loc[0] > 0 && (text[loc[0]-1] == '.' || text[loc[0]-1] == '/') {
+			continue
+		}
+		insideURL := false
+		for _, span := range urlSpans {
+			if loc[0] >= span[0] && loc[1] <= span[1] {
+				insideURL = true
+				break
+			}
+		}
+		if insideURL {
+			continue
+		}
+		if loc[1] < len(text) && (text[loc[1]] == '(' || text[loc[1]] == '[') {
+			continue
+		}
+		if suffix, icann := publicsuffix.PublicSuffix(host); suffix == "" || (!icann && !strings.Contains(suffix, ".") && !scopeReservedTLD[suffix]) {
+			continue
+		}
+		if i := strings.LastIndexByte(host, '.'); i >= 0 && scopeFileExt[host[i+1:]] {
+			continue
+		}
+		out = append(out, host)
+	}
+	return out
+}
+
+// shellWordLiteral returns the literal text of a shell word, including its
+// single/double-quoted literal parts. Any expansion (variable, command
+// substitution, glob) makes the word opaque and returns an empty string.
+func shellWordLiteral(w *syntax.Word) string {
+	if w == nil {
+		return ""
+	}
+	var b strings.Builder
+	var parts func([]syntax.WordPart) bool
+	parts = func(ps []syntax.WordPart) bool {
+		for _, part := range ps {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				b.WriteString(p.Value)
+			case *syntax.SglQuoted:
+				b.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				if !parts(p.Parts) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !parts(w.Parts) {
+		return ""
+	}
+	return b.String()
+}
+
+var shellInterpreterNames = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true}
+var shellWrapperNames = map[string]bool{"sudo": true, "env": true, "timeout": true, "nohup": true, "time": true, "nice": true, "command": true, "exec": true, "xargs": true}
+
+// extractURLIPHosts extracts only explicit URL hostnames and IPv4 literals.
+// These are unambiguous and can be scanned in the whole command text without
+// mistaking code attributes/modules for network targets.
+func extractURLIPHosts(text string) []string {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
 	add := func(host string) {
 		host = strings.TrimSuffix(strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]"), ".")
-		if host == "" {
+		if host == "" || seen[host] {
 			return
 		}
 		if net.ParseIP(host) == nil && !strings.Contains(host, ".") {
 			return
 		}
-		if seen[host] {
-			return
-		}
 		seen[host] = true
 		out = append(out, host)
 	}
-	urlSpans := scopeURLRE.FindAllStringIndex(text, -1)
-	for _, span := range urlSpans {
+	for _, span := range scopeURLRE.FindAllStringIndex(text, -1) {
 		if u, err := url.Parse(text[span[0]:span[1]]); err == nil {
 			add(u.Hostname())
 		}
@@ -151,45 +252,80 @@ func extractHosts(text string) []string {
 			add(raw)
 		}
 	}
-	if scopeNetworkCmdRE.MatchString(text) {
-		for _, loc := range scopeHostTokenRE.FindAllStringIndex(text, -1) {
-			host := strings.ToLower(text[loc[0]:loc[1]])
-			// Dotted tokens occur constantly inside shell commands: Python modules
-			// (json.tool), JS/Python attributes (r.text, resp.body, httpx.get) and
-			// path fragments (/workspace/fetch_test.mjs). They are not network
-			// targets. URL hosts are already extracted above with url.Parse; for
-			// bare-host arguments require a recognized public suffix and reject
-			// path/property continuations.
-			if loc[0] > 0 && (text[loc[0]-1] == '.' || text[loc[0]-1] == '/') {
-				continue
-			}
-			insideURL := false
-			for _, span := range urlSpans {
-				if loc[0] >= span[0] && loc[1] <= span[1] {
-					insideURL = true
-					break
+	return out
+}
+
+func isNetworkCommand(name string) bool {
+	return name != "" && scopeNetworkCmdRE.MatchString(name)
+}
+
+// extractShellHosts limits bare-host scanning to arguments of real network
+// commands (including simple wrappers and `sh -c`). Dotted identifiers in
+// inline Python/JS source, modules and response attributes are not targets.
+func extractShellHosts(command string) []string {
+	out := extractURLIPHosts(command)
+	if strings.TrimSpace(command) == "" {
+		return out
+	}
+	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "guard-scope")
+	if err != nil {
+		// Preserve coverage for syntactically odd but still executed shell. The
+		// URL/IP pass above already ran; fall back to the previous heuristic.
+		return extractHosts(command)
+	}
+	var scanCall func(*syntax.CallExpr)
+	scanCall = func(call *syntax.CallExpr) {
+		if call == nil || len(call.Args) == 0 {
+			return
+		}
+		head := strings.TrimSpace(shellWordLiteral(call.Args[0]))
+		if head == "" || strings.ContainsAny(head, "\r\n") {
+			return
+		}
+		name := strings.ToLower(filepath.Base(head))
+		if isNetworkCommand(name) {
+			for _, w := range call.Args[1:] {
+				arg := shellWordLiteral(w)
+				if arg != "" {
+					out = append(out, extractArgHosts(arg)...)
 				}
 			}
-			if insideURL {
-				// Handled by url.Parse above; host tokens inside paths/queries are
-				// not destinations (e.g. encoded %2Fswapspace.co).
-				continue
+			return
+		}
+		if shellInterpreterNames[name] {
+			for i := 1; i+1 < len(call.Args); i++ {
+				flag := shellWordLiteral(call.Args[i])
+				if strings.HasPrefix(flag, "-") && !strings.HasPrefix(flag, "--") && strings.Contains(flag[1:], "c") {
+					script := shellWordLiteral(call.Args[i+1])
+					if script != "" {
+						out = append(out, extractShellHosts(script)...)
+					}
+					i++
+				}
 			}
-			if loc[1] < len(text) && (text[loc[1]] == '(' || text[loc[1]] == '[') {
-				// Code attributes like resp.read()/subprocess.run() can look like
-				// a host if the method name is also a public suffix (.read/.run).
-				continue
+			return
+		}
+		if shellWrapperNames[name] {
+			for i := 1; i < len(call.Args); i++ {
+				sub := strings.TrimSpace(shellWordLiteral(call.Args[i]))
+				if sub == "" {
+					continue
+				}
+				base := strings.ToLower(filepath.Base(sub))
+				if isNetworkCommand(base) || shellInterpreterNames[base] || shellWrapperNames[base] {
+					scanCall(&syntax.CallExpr{Args: call.Args[i:]})
+					return
+				}
 			}
-			if suffix, icann := publicsuffix.PublicSuffix(host); suffix == "" || (!icann && !strings.Contains(suffix, ".") && !scopeReservedTLD[suffix]) {
-				continue
-			}
-			if i := strings.LastIndexByte(host, '.'); i >= 0 && scopeFileExt[host[i+1:]] {
-				continue
-			}
-			add(host)
 		}
 	}
-	return out
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		if call, ok := node.(*syntax.CallExpr); ok {
+			scanCall(call)
+		}
+		return true
+	})
+	return dedupeHosts(out)
 }
 
 func (g *Guard) checkTargetScope(ctx context.Context, tool string, input []byte) (blocked bool, message string) {
