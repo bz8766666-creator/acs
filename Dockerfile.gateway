@@ -4,7 +4,7 @@
 # 仅本轻量容器持有 CAP_NET_ADMIN + network_mode: host，负责接管 artex-sandbox 网桥的
 # 全量 TCP / DNS / UDP 流量，消除环境变量绕过；沙箱容器继续保持非 root + CapDrop: ALL。
 # 网关本身需要 CAP_NET_ADMIN/iptables，因此保留 root；不承载任务代码或 ARTEX 密钥。
-FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS builder
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
